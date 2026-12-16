@@ -241,12 +241,15 @@ def get_page_png(session_id: str, which: Literal["first", "last"]) -> Response:
 @app.post("/api/session/{session_id}/extract-zone")
 def extract_zone_live(session_id: str, req: ZonePreviewRequest) -> dict[str, Any]:
     ws = _get_ws(session_id)
-    ext = PdfPageExtractor(ws.pdf_path, default_ocr_mode=req.ocr_mode, dpi=300)
-    zres = ext.extract_zone(page=req.page, bbox=req.bbox, ocr_mode=req.ocr_mode)
-    captured = apply_regex_capture(zres.text, req.regex)
-    address_parsed = parse_german_address_block(zres.text)
-    if req.address_part:
-        captured = address_parsed.get(req.address_part)
+    try:
+        ext = PdfPageExtractor(ws.pdf_path, default_ocr_mode=req.ocr_mode, dpi=300)
+        zres = ext.extract_zone(page=req.page, bbox=req.bbox, ocr_mode=req.ocr_mode)
+        captured = apply_regex_capture(zres.text, req.regex)
+        address_parsed = parse_german_address_block(zres.text)
+        if req.address_part:
+            captured = address_parsed.get(req.address_part)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
         "raw_text": zres.text,
         "method": zres.method,
@@ -275,12 +278,15 @@ def api_dry_run(session_id: str, req: DryRunRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Profile YAML syntax error: {exc}") from exc
 
-    res = run_dry_run(
-        pdf_path=ws.pdf_path,
-        data_path=ws.data_path,
-        profile=prof,
-        manual_overrides=req.manual_overrides,
-    )
+    try:
+        res = run_dry_run(
+            pdf_path=ws.pdf_path,
+            data_path=ws.data_path,
+            profile=prof,
+            manual_overrides=req.manual_overrides,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _serialize_pipeline_result(res, line_limit=req.line_preview_limit)
 
 
@@ -293,15 +299,18 @@ def api_convert(session_id: str, req: ConvertRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Profile YAML syntax error: {exc}") from exc
 
     out_path = SESSIONS_ROOT / session_id / f"{Path(ws.pdf_name).stem}_zugferd.pdf"
-    res = convert_single_invoice(
-        pdf_path=ws.pdf_path,
-        data_path=ws.data_path,
-        profile=prof,
-        output_pdf=out_path,
-        manual_overrides=req.manual_overrides,
-        validate=req.validate_mustang,
-        fail_on_reconcile_warn=req.fail_on_reconcile_warn,
-    )
+    try:
+        res = convert_single_invoice(
+            pdf_path=ws.pdf_path,
+            data_path=ws.data_path,
+            profile=prof,
+            output_pdf=out_path,
+            manual_overrides=req.manual_overrides,
+            validate=req.validate_mustang,
+            fail_on_reconcile_warn=req.fail_on_reconcile_warn,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     payload = _serialize_pipeline_result(res, line_limit=100)
     if res.output_pdf and Path(res.output_pdf).exists():
         payload["download_url"] = f"/api/session/{session_id}/download"

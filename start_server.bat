@@ -7,21 +7,23 @@ set "HOST=127.0.0.1"
 set "PORT=8000"
 if not "%~1"=="" set "PORT=%~1"
 
-if not exist ".venv\Scripts\zugferd-map.exe" (
-    echo [setup] Environment not yet installed. Running install_windows.bat first...
+set "NEED_INSTALL=0"
+if not exist ".venv\Scripts\zugferd-map.exe" set "NEED_INSTALL=1"
+if not exist "tools\Mustang-CLI-2.26.0.jar" set "NEED_INSTALL=1"
+
+REM Check whether German + English Tesseract traineddata exist either locally or in Program Files
+set "HAS_DEU=0"
+if exist "tools\tessdata\deu.traineddata" set "HAS_DEU=1"
+if exist "%ProgramFiles%\Tesseract-OCR\tessdata\deu.traineddata" set "HAS_DEU=1"
+if exist "%LOCALAPPDATA%\Programs\Tesseract-OCR\tessdata\deu.traineddata" set "HAS_DEU=1"
+if "%HAS_DEU%"=="0" set "NEED_INSTALL=1"
+
+if "%NEED_INSTALL%"=="1" (
+    echo [setup] Missing dependencies or German OCR language data. Running install_windows.bat...
     call "%~dp0install_windows.bat" --no-pause
     if errorlevel 1 (
         echo.
         echo [ERROR] Setup did not complete cleanly. Cannot start webserver.
-        pause
-        exit /b 1
-    )
-)
-
-if not exist "tools\Mustang-CLI-2.26.0.jar" (
-    echo [setup] Mustang-CLI missing. Running install_windows.bat to complete setup...
-    call "%~dp0install_windows.bat" --no-pause
-    if errorlevel 1 (
         pause
         exit /b 1
     )

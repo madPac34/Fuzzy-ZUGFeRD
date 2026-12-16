@@ -7,11 +7,10 @@ from typing import Literal
 
 import pdfplumber
 import pypdfium2 as pdfium
-import pytesseract
 from PIL import Image
 from pydantic import BaseModel
 
-from zugferd_mapper.system_tools import LOCAL_TESSDATA_DIR, bootstrap_external_tools
+from zugferd_mapper.system_tools import bootstrap_external_tools, run_tesseract_image
 
 
 class ZoneExtractionResult(BaseModel):
@@ -186,17 +185,9 @@ class PdfPageExtractor:
                 int(round(bbox[3] * h)),
             )
             target_img = img.crop(px_box)
-        # PSM 6 works accurately on cropped invoice blocks / zones; PSM 3/4 on full pages
+        # PSM 6 works accurately on cropped invoice blocks / zones; PSM 3 on full pages
         psm = "6" if bbox is not None else "3"
-        cfg = f"--oem 3 --psm {psm}"
-        if (LOCAL_TESSDATA_DIR / "deu.traineddata").is_file():
-            tess_posix = LOCAL_TESSDATA_DIR.resolve().as_posix()
-            cfg = f'--tessdata-dir "{tess_posix}" {cfg}'
-        return pytesseract.image_to_string(
-            target_img,
-            lang=self.ocr_lang,
-            config=cfg,
-        )
+        return run_tesseract_image(target_img, lang=self.ocr_lang, psm=psm)
 
 
 def apply_regex_capture(text: str, regex: str | None) -> str | None:

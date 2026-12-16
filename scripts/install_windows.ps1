@@ -212,23 +212,40 @@ if ($TessExe) {
     throw "Tesseract OCR could not be located. Install from https://github.com/UB-Mannheim/tesseract/wiki and re-run."
 }
 
-# Ensure both 'deu' and 'eng' traineddata are available (UB-Mannheim silent install skips 'deu' by default)
-$InstalledLangs = & $TessExe --list-langs 2>&1 | Out-String
+# Ensure both 'deu' and 'eng' traineddata are available in a single valid tessdata directory
 $LocalTessdata = Join-Path $ProjectDir "tools\tessdata"
-if (($InstalledLangs -notmatch "\bdeu\b") -or ($InstalledLangs -notmatch "\beng\b")) {
+$SysTessdata = Join-Path (Split-Path -Parent $TessExe) "tessdata"
+$SysHasDeu = (Test-Path (Join-Path $SysTessdata "deu.traineddata")) -and ((Get-Item (Join-Path $SysTessdata "deu.traineddata")).Length -gt 50000)
+$SysHasEng = (Test-Path (Join-Path $SysTessdata "eng.traineddata")) -and ((Get-Item (Join-Path $SysTessdata "eng.traineddata")).Length -gt 50000)
+
+if (-not ($SysHasDeu -and $SysHasEng)) {
     New-Item -ItemType Directory -Force -Path $LocalTessdata | Out-Null
     foreach ($lang in @("deu", "eng", "osd")) {
         $destFile = Join-Path $LocalTessdata "$lang.traineddata"
-        if (-not (Test-Path $destFile)) {
-            $url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/$lang.traineddata"
-            Write-Host "  Downloading Tesseract '$lang.traineddata' into tools\tessdata..." -ForegroundColor Yellow
-            Invoke-WebRequest -Uri $url -OutFile $destFile -UseBasicParsing
+        $needLang = $true
+        if (Test-Path $destFile) {
+            if ((Get-Item $destFile).Length -gt 50000) {
+                $needLang = $false
+            } else {
+                Remove-Item -Force $destFile
+            }
+        }
+        if ($needLang) {
+            $sysCopy = Join-Path $SysTessdata "$lang.traineddata"
+            if ((Test-Path $sysCopy) -and ((Get-Item $sysCopy).Length -gt 50000)) {
+                Copy-Item -Path $sysCopy -Destination $destFile -Force
+                Write-Host "  Copied '$lang.traineddata' into tools\tessdata" -ForegroundColor DarkGray
+            } else {
+                $url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/$lang.traineddata"
+                Write-Host "  Downloading Tesseract '$lang.traineddata' into tools\tessdata..." -ForegroundColor Yellow
+                Invoke-WebRequest -Uri $url -OutFile $destFile -UseBasicParsing
+            }
         }
     }
     $env:TESSDATA_PREFIX = $LocalTessdata
-    Write-Host "  Configured local German + English tessdata in $LocalTessdata" -ForegroundColor Green
+    Write-Host "  Verified local German + English tessdata in $LocalTessdata" -ForegroundColor Green
 } else {
-    Write-Host "  German (deu) and English (eng) OCR languages are already installed." -ForegroundColor Green
+    Write-Host "  German (deu) and English (eng) OCR languages are installed in $SysTessdata." -ForegroundColor Green
 }
 
 # ------------------------------------------------------------

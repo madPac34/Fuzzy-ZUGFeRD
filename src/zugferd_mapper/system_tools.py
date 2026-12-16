@@ -4,15 +4,20 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-import pytesseract
+from PIL import Image
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOCAL_TESSDATA_DIR = PROJECT_ROOT / "tools" / "tessdata"
 DEFAULT_MUSTANG_JAR = PROJECT_ROOT / "tools" / "Mustang-CLI-2.26.0.jar"
 
-_BOOTSTRAPPED = False
+MIN_TRAINEDDATA_BYTES = 50_000
+
+
+class TesseractOcrError(RuntimeError):
+    pass
 
 
 def _prepend_to_path(directory: Path) -> None:
@@ -33,12 +38,122 @@ def _glob_first_existing(patterns: list[tuple[Path, str]]) -> Path | None:
     return None
 
 
-def bootstrap_external_tools() -> dict[str, str | None]:
-    """Auto-discover Ghostscript, Tesseract, Java, and venv scripts across Windows, macOS, and Linux,
-    adding standard Windows installation folders to PATH so ocrmypdf and pytesseract work out of the box."""
-    global _BOOTSTRAPPED
+def _valid_traineddata_langs(directory: Path) -> set[str]:
+    if not directory.is_dir():
+        return set()
+    langs: set[str] = set()
+    for f in directory.glob("*.traineddata"):
+        try:
+            if f.is_file() and f.stat().st_size >= MIN_TRAINEDDATA_BYTES:
+                langs.add(f.stem)
+        except OSError:
+            continue
+    return langs
 
-    # 1. Ensure active Python's Scripts/bin directory is on PATH (so .venv/Scripts/ocrmypdf.exe is found)
+
+def resolve_tessdata_dir(tess_bin: str | None) -> Path | None:
+    """Locate the best valid tessdata directory across Windows, macOS, and Linux,
+    consolidating system eng/osd into local tools/tessdata when local German data is used."""
+    candidates: list[Path] = [LOCAL_TESSDATA_DIR]
+
+    # Check pre-existing TESSDATA_PREFIX (strip accidental quotes; check both dir and dir/tessdata)
+    raw_prefix = os.environ.get("TESSDATA_PREFIX", "").strip().strip('"').strip("'")
+    if raw_prefix:
+        p_env = Path(raw_prefix)
+        candidates.append(p_env)
+        candidates.append(p_env / "tessdata")
+
+    if tess_bin:
+        tess_parent = Path(tess_bin).resolve().parent
+        candidates.append(tess_parent / "tessdata")
+        candidates.append(tess_parent.parent / "share" / "tessdata")
+
+    if os.name == "nt":
+        for env_k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(env_k)
+            if base:
+                candidates.append(Path(base) / "Tesseract-OCR" / "tessdata")
+                candidates.append(Path(base) / "Programs" / "Tesseract-OCR" / "tessdata")
+    else:
+        candidates.extend(
+            [
+                Path("/usr/share/tesseract-ocr/5/tessdata"),
+                Path("/usr/share/tesseract-ocr/4.00/tessdata"),
+                Path("/usr/share/tessdata"),
+                Path("/opt/homebrew/share/tessdata"),
+                Path("/usr/local/share/tessdata"),
+            ]
+        )
+
+    # Deduplicate while preserving order
+    unique_dirs: list[Path] = []
+    seen_norm: set[str] = set()
+    for c in candidates:
+        try:
+            key = os.path.normcase(str(c.resolve())) if c.exists() else os.path.normcase(str(c))
+        except OSError:
+            continue
+        if key not in seen_norm and c.is_dir():
+            seen_norm.add(key)
+            unique_dirs.append(c)
+
+    # If LOCAL_TESSDATA_DIR has any valid traineddata (e.g. deu.traineddata on Windows),
+    # copy missing eng.traineddata / osd.traineddata from system tessdata so one directory has all of them.
+    local_langs = _valid_traineddata_langs(LOCAL_TESSDATA_DIR)
+    if local_langs:
+        for sys_dir in unique_dirs:
+            if sys_dir == LOCAL_TESSDATA_DIR:
+                continue
+            for needed in ("eng", "deu", "osd"):
+                if needed not in local_langs:
+                    src_file = sys_dir / f"{needed}.traineddata"
+                    if src_file.is_file() and src_file.stat().st_size >= MIN_TRAINEDDATA_BYTES:
+                        try:
+                            shutil.copy2(src_file, LOCAL_TESSDATA_DIR / f"{needed}.traineddata")
+                            local_langs.add(needed)
+                        except OSError:
+                            pass
+
+    # Score candidate directories: prioritize having both 'deu' and 'eng', then 'deu' or 'eng', then total count
+    best_dir: Path | None = None
+    best_score = (-1, -1, -1)
+    for d in unique_dirs:
+        langs = _valid_traineddata_langs(d)
+        if not langs:
+            continue
+        has_both = 1 if ("deu" in langs and "eng" in langs) else 0
+        has_either = (1 if "deu" in langs else 0) + (1 if "eng" in langs else 0)
+        score = (has_both, has_either, len(langs))
+        if score > best_score:
+            best_score = score
+            best_dir = d
+
+    return best_dir
+
+
+def negotiate_ocr_lang(requested_lang: str, tessdata_dir: Path | None) -> str:
+    """Filter requested languages (e.g. 'deu+eng') against actually installed .traineddata files
+    so a missing optional language pack falls back cleanly instead of failing Tesseract init."""
+    if tessdata_dir is None:
+        return requested_lang or "eng"
+    available = _valid_traineddata_langs(tessdata_dir)
+    if not available:
+        return requested_lang or "eng"
+
+    requested_parts = [p.strip() for p in (requested_lang or "deu+eng").split("+") if p.strip()]
+    matched = [p for p in requested_parts if p in available]
+    if matched:
+        return "+".join(matched)
+    if "eng" in available:
+        return "eng"
+    if "deu" in available:
+        return "deu"
+    non_aux = sorted(l for l in available if l not in {"osd", "equ", "snum"})
+    return non_aux[0] if non_aux else next(iter(available))
+
+
+def bootstrap_external_tools() -> dict[str, str | None]:
+    """Auto-discover Ghostscript, Tesseract, tessdata, Java, and venv scripts across Windows, macOS, and Linux."""
     py_bin_dir = Path(sys.executable).resolve().parent
     if py_bin_dir.exists():
         _prepend_to_path(py_bin_dir)
@@ -54,7 +169,7 @@ def bootstrap_external_tools() -> dict[str, str | None]:
         if p
     ]
 
-    # 2. Ghostscript ('gs' on Unix, 'gswin64c.exe' / 'gswin32c.exe' on Windows)
+    # 1. Ghostscript ('gs' on Unix, 'gswin64c.exe' / 'gswin32c.exe' on Windows)
     gs_bin = shutil.which("gs") or shutil.which("gswin64c") or shutil.which("gswin32c")
     if not gs_bin and is_win:
         gs_patterns = []
@@ -66,7 +181,7 @@ def bootstrap_external_tools() -> dict[str, str | None]:
             _prepend_to_path(found_gs.parent)
             gs_bin = str(found_gs)
 
-    # 3. Tesseract OCR ('tesseract' / 'tesseract.exe') + local tools/tessdata fallback
+    # 2. Tesseract OCR ('tesseract' / 'tesseract.exe') + verified tessdata directory
     tess_bin = shutil.which("tesseract")
     if not tess_bin and is_win:
         tess_candidates = [
@@ -79,13 +194,12 @@ def bootstrap_external_tools() -> dict[str, str | None]:
             _prepend_to_path(found_tess.parent)
             tess_bin = str(found_tess)
 
-    if tess_bin:
-        pytesseract.pytesseract.tesseract_cmd = tess_bin
+    tessdata_dir = resolve_tessdata_dir(tess_bin)
+    if tessdata_dir is not None:
+        # Overwrite (not setdefault!) so broken pre-existing TESSDATA_PREFIX env vars on Windows are healed
+        os.environ["TESSDATA_PREFIX"] = str(tessdata_dir)
 
-    if (LOCAL_TESSDATA_DIR / "deu.traineddata").is_file():
-        os.environ.setdefault("TESSDATA_PREFIX", str(LOCAL_TESSDATA_DIR))
-
-    # 4. Java ('java' / 'java.exe') for Mustang-CLI
+    # 3. Java ('java' / 'java.exe') for Mustang-CLI
     java_bin = shutil.which("java")
     if not java_bin:
         java_home = os.environ.get("JAVA_HOME")
@@ -105,7 +219,7 @@ def bootstrap_external_tools() -> dict[str, str | None]:
             _prepend_to_path(found_java.parent)
             java_bin = str(found_java)
 
-    # 5. qpdf (needed by ocrmypdf on Windows if installed via winget/chocolatey)
+    # 4. qpdf
     qpdf_bin = shutil.which("qpdf")
     if not qpdf_bin and is_win:
         qpdf_patterns = [(pf, "qpdf*/bin/qpdf.exe") for pf in prog_files]
@@ -115,11 +229,11 @@ def bootstrap_external_tools() -> dict[str, str | None]:
             qpdf_bin = str(found_qpdf)
 
     ocrmypdf_bin = shutil.which("ocrmypdf")
-    _BOOTSTRAPPED = True
     return {
         "python": sys.executable,
         "ghostscript": gs_bin,
         "tesseract": tess_bin,
+        "tessdata_dir": str(tessdata_dir) if tessdata_dir else None,
         "ocrmypdf": ocrmypdf_bin,
         "qpdf": qpdf_bin,
         "java": java_bin,
@@ -128,13 +242,15 @@ def bootstrap_external_tools() -> dict[str, str | None]:
 
 
 def check_tesseract_languages(tess_bin: str | None) -> list[str]:
+    tessdata_dir = resolve_tessdata_dir(tess_bin)
+    if tessdata_dir is not None:
+        langs = sorted(_valid_traineddata_langs(tessdata_dir))
+        if langs:
+            return langs
     if not tess_bin:
         return []
-    cmd = [tess_bin, "--list-langs"]
-    if (LOCAL_TESSDATA_DIR / "deu.traineddata").is_file():
-        cmd.extend(["--tessdata-dir", str(LOCAL_TESSDATA_DIR)])
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        proc = subprocess.run([tess_bin, "--list-langs"], capture_output=True, text=True, timeout=10)
         lines = (proc.stdout + "\n" + proc.stderr).splitlines()
         return [
             ln.strip()
@@ -143,3 +259,57 @@ def check_tesseract_languages(tess_bin: str | None) -> list[str]:
         ]
     except Exception:
         return []
+
+
+def run_tesseract_image(
+    image: Image.Image,
+    *,
+    lang: str = "deu+eng",
+    psm: str = "6",
+    timeout_seconds: int = 60,
+) -> str:
+    """Invoke Tesseract directly via subprocess argv list, bypassing pytesseract's Windows shlex.split quote bug."""
+    tools = bootstrap_external_tools()
+    tess_bin = tools.get("tesseract")
+    if not tess_bin:
+        raise TesseractOcrError(
+            "Tesseract OCR executable not found. Run install_windows.bat (Windows) or ./scripts/setup_env.sh (Linux)."
+        )
+
+    tessdata_str = tools.get("tessdata_dir")
+    tessdata_dir = Path(tessdata_str) if tessdata_str else None
+    effective_lang = negotiate_ocr_lang(lang, tessdata_dir)
+
+    env = os.environ.copy()
+    if tessdata_dir is not None:
+        env["TESSDATA_PREFIX"] = str(tessdata_dir)
+    else:
+        env.pop("TESSDATA_PREFIX", None)
+
+    with tempfile.TemporaryDirectory(prefix="zugferd_ocr_") as tmpdir:
+        img_path = Path(tmpdir) / "crop.png"
+        image.save(img_path, format="PNG")
+
+        cmd = [
+            tess_bin,
+            str(img_path),
+            "stdout",
+            "-l",
+            effective_lang,
+            "--oem",
+            "3",
+            "--psm",
+            str(psm),
+        ]
+        if tessdata_dir is not None:
+            # Passed as raw argv list item - NEVER quote-wrapped!
+            cmd.extend(["--tessdata-dir", str(tessdata_dir)])
+
+        proc = subprocess.run(cmd, env=env, capture_output=True, timeout=timeout_seconds)
+        if proc.returncode != 0:
+            stderr_msg = proc.stderr.decode("utf-8", errors="replace").strip()
+            avail = sorted(_valid_traineddata_langs(tessdata_dir)) if tessdata_dir else []
+            raise TesseractOcrError(
+                f"Tesseract failed (lang={effective_lang!r}, tessdata={tessdata_str!r}, available={avail}): {stderr_msg}"
+            )
+        return proc.stdout.decode("utf-8", errors="replace")
