@@ -358,6 +358,7 @@ class InvoiceLineItem(BaseModel):
     unit_code: str = "C62"
     net_unit_price: Decimal
     price_base_quantity: Decimal = Decimal("1")
+    line_discount_amount: Decimal | None = None
     line_net_amount: Decimal | None = None
     vat_category: str = "S"
     vat_rate: Decimal = Decimal("19.00")
@@ -367,7 +368,8 @@ class InvoiceLineItem(BaseModel):
         if self.line_net_amount is not None:
             return q2(self.line_net_amount)
         base = self.price_base_quantity if self.price_base_quantity != 0 else Decimal("1")
-        return q2((self.quantity / base) * self.net_unit_price)
+        disc = q2(abs(self.line_discount_amount)) if self.line_discount_amount else Decimal("0.00")
+        return q2((self.quantity / base) * self.net_unit_price - disc)
 
 
 class AllowanceCharge(BaseModel):

@@ -1,0 +1,178 @@
+profile_name: hm_spreadsheet_xml
+description: "Maps Microsoft Excel 2003 XML (SpreadsheetML / HM-Exportdata 29-column export) + PDF Page 1 & Last Page OCR into ZUGFeRD EN 16931"
+target_profile: EN16931
+default_country: DE
+default_unit_code: H87
+require_delivery_date: true
+
+data_source:
+  format: excel_xml
+  encoding: utf-8
+  lines_path: HM-Exportdata
+  skip_row_if:
+    - field: Anzahl
+      is_empty: true
+    - field: Anzahl
+      matches_regex: "^0([\\.,]0+)?$"
+  fold_comment_row:
+    when:
+      field: Anzahl
+      is_empty: true
+    text_path: Beschreibung
+    attach_to: next
+    target_field: description
+
+pdf_extraction:
+  ocr_mode: auto
+  ocr_lang: deu+eng
+  dpi: 300
+  zones:
+    page1_full:
+      page: first
+    buyer_window:
+      page: first
+      bbox: [0.05, 0.12, 0.50, 0.32]
+    last_page_full:
+      page: last
+
+# Tip: After configuring your own static Seller details & PDF zones in the Web UI Studio,
+# click 'Save Profile' and name it 'local_hm' (saved as profiles/local_hm.yaml, which is git-ignored).
+fields:
+  header.invoice_number:
+    - source: pdf
+      zone: page1_full
+      regex: "Rechnungs(?:-Nr\\.|nummer|nr\\.)\\s*[:#]?\\s*(?P<value>[A-Z0-9\\-/]+)"
+  header.issue_date:
+    - source: pdf
+      zone: page1_full
+      regex: "(?:Rechnungsdatum|Datum)\\s*[:]?\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+  header.delivery_date:
+    - source: pdf
+      zone: page1_full
+      regex: "(?:Leistungsdatum|Lieferdatum)\\s*[:]?\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+  header.billing_period_start:
+    - source: pdf
+      zone: page1_full
+      regex: "(?:Leistungszeitraum|Abrechnungszeitraum)\\s*[:]?\\s*(?:vom\\s*)?(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})\\s*(?:-|–|bis)"
+      transforms: [parse_date]
+  header.billing_period_end:
+    - source: pdf
+      zone: page1_full
+      regex: "(?:Leistungszeitraum|Abrechnungszeitraum)\\s*[:]?\\s*(?:vom\\s*)?\\d{2}\\.\\d{2}\\.\\d{4}\\s*(?:-|–|bis)\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+  header.buyer_reference:
+    - source: pdf
+      zone: page1_full
+      regex: "Kunden(?:-Nr\\.|nummer)\\s*[:#]?\\s*(?P<value>[A-Z0-9\\-/]+)"
+  header.order_reference:
+    - source: data
+      path: Auftrag___
+    - source: pdf
+      zone: page1_full
+      regex: "Auftrag(?:s-Nr\\.|snummer)?\\s*[:#]?\\s*(?P<value>[A-Z0-9\\-/]+)"
+
+  # Replace or Pin your static Seller details in the Studio and save as 'local_hm'
+  seller.vat_id:
+    - source: pdf
+      zone: last_page_full
+      regex: "USt-IdNr\\.?\\s*[:]?\\s*(?P<value>DE\\s*\\d{9})"
+      transforms: [collapse_whitespace]
+  seller.tax_number:
+    - source: pdf
+      zone: last_page_full
+      regex: "Steuernummer\\s*[:]?\\s*(?P<value>[0-9/\\s]{8,20})"
+      transforms: [strip]
+
+  buyer.name:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: name
+  buyer.street:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: street
+  buyer.postal_code:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: postal_code
+  buyer.city:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: city
+  buyer.country_code:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: country_code
+
+  payment.means_code:
+    - source: static
+      value: "58"
+  payment.iban:
+    - source: pdf
+      zone: last_page_full
+      regex: "IBAN\\s*[:]?\\s*(?P<value>[A-Z]{2}\\d{2}[A-Z0-9\\s]{12,30})"
+      transforms: [normalize_iban]
+  payment.bic:
+    - source: pdf
+      zone: last_page_full
+      regex: "BIC\\s*[:]?\\s*(?P<value>[A-Z0-9]{8,11})"
+  payment.payment_terms:
+    - source: pdf
+      zone: last_page_full
+      regex: "(?:Zahlungsbedingungen|Zahlungsziel)\\s*[:]?\\s*(?P<value>.+)"
+  payment.due_date:
+    - source: pdf
+      zone: last_page_full
+      regex: "(?:Fälligkeitsdatum|Zahlbar\\s+bis(?:\\s+zum)?)\\s*[:]?\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+
+  extracted_totals.pdf_net_total:
+    - source: pdf
+      zone: last_page_full
+      regex: "(?:Summe\\s+Netto|Nettobetrag|Nettosumme)\\s*(?:EUR|€)?\\s*[:]?\\s*(?P<value>[\\d\\.]+,\\d{2})"
+      transforms: [parse_decimal]
+  extracted_totals.pdf_vat_total:
+    - source: pdf
+      zone: last_page_full
+      regex: "(?:Umsatzsteuer(?:\\s+gesamt)?|zzgl\\.\\s*\\d+[\\.,]?\\d*\\s*%\\s*(?:MwSt|USt))\\s*(?:EUR|€)?\\s*[:]?\\s*(?P<value>[\\d\\.]+,\\d{2})"
+      transforms: [parse_decimal]
+  extracted_totals.pdf_gross_total:
+    - source: pdf
+      zone: last_page_full
+      regex: "(?:Rechnungsbetrag(?:\\s+Brutto)?|Gesamtbetrag(?:\\s+Brutto)?|Endbetrag|Bruttobetrag)\\s*(?:EUR|€)?\\s*[:]?\\s*(?P<value>[\\d\\.]+,\\d{2})"
+      transforms: [parse_decimal]
+
+line_fields:
+  line_id:
+    path: [Pos-Text, Pos_, Reihenfolge]
+  seller_item_id:
+    path: [Nummer, Warencode]
+  name:
+    path: [Beschreibung, Probenbezeichnung, Textbaustein]
+  description:
+    template: "Probe: {Probenbezeichnung} | Auftrag: {Auftrag___} | {Textbaustein} | {Kundeninfo1}"
+  quantity:
+    path: Anzahl
+    transforms: [parse_decimal]
+  net_unit_price:
+    path: ["E-Preis+Zuschlag", Betrag]
+    transforms: [parse_decimal]
+  line_discount_amount:
+    path: Rabatt_Betrag
+    transforms: [parse_decimal]
+  line_net_amount:
+    path: [Betrag2, Gesamt]
+    transforms: [parse_decimal]
+  vat_rate:
+    path: MwSt
+    transforms: [normalize_vat_percent]
+    default: "19.00"
+
+reconciliation:
+  enabled: true
+  compare_pdf_gross: true
+  compare_pdf_net: true
+  compare_pdf_vat: false
+  rounding_tolerance: "0.02"

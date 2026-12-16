@@ -122,6 +122,12 @@ def build_cii_xml(invoice: CanonicalInvoice, validate_xsd: bool = True) -> bytes
         li.settlement.trade_tax.type_code = "VAT"
         li.settlement.trade_tax.category_code = ln.vat_category
         li.settlement.trade_tax.rate_applicable_percent = q2(ln.vat_rate)
+        if ln.line_discount_amount and abs(ln.line_discount_amount) > Decimal("0.00"):
+            ltac = TradeAllowanceCharge()
+            ltac.indicator = False
+            ltac.actual_amount = q2(abs(ln.line_discount_amount))
+            ltac.reason = "Rabatt"
+            li.settlement.allowance_charge.add(ltac)
         li.settlement.monetary_summation.total_amount = ln.resolved_line_net()
 
         doc.trade.items.add(li)

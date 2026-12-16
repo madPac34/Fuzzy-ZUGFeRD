@@ -44,11 +44,12 @@ def reconcile_and_preflight(
     comparisons: list[TotalComparison] = []
     line_mismatches: list[str] = []
 
-    # 1. Line-level arithmetic check: round((qty / base_qty) * net_unit_price, 2) vs line_net_amount
+    # 1. Line-level arithmetic check: round((qty / base_qty) * net_unit_price - discount, 2) vs line_net_amount
     for ln in invoice.lines:
         if ln.line_net_amount is not None:
             base = ln.price_base_quantity if ln.price_base_quantity != 0 else Decimal("1")
-            expected = q2((ln.quantity / base) * ln.net_unit_price)
+            disc = q2(abs(ln.line_discount_amount)) if ln.line_discount_amount else Decimal("0.00")
+            expected = q2((ln.quantity / base) * ln.net_unit_price - disc)
             actual = q2(ln.line_net_amount)
             diff = abs(expected - actual)
             if diff > Decimal("0.01"):

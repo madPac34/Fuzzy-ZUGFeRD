@@ -158,6 +158,11 @@ def _init_session(pdf_file: Path, data_file: Path, suggested_profile: str | None
     (sdir / "page_last.png").write_bytes(png_last)
 
     inspection = inspect_data_file(data_file)
+    if suggested_profile is None and inspection.detected_format == "excel_xml":
+        if (PROFILES_DIR / "local_hm.yaml").exists():
+            suggested_profile = "local_hm"
+        elif (PROFILES_DIR / "hm_spreadsheet_xml.yaml").exists():
+            suggested_profile = "hm_spreadsheet_xml"
     ws = WorkspaceSession(
         session_id=sid,
         pdf_path=str(pdf_file),

@@ -25,32 +25,51 @@ class DiscoveredCollection(BaseModel):
 
 
 class DataInspectionResult(BaseModel):
-    detected_format: Literal["xml", "csv", "json"]
+    detected_format: Literal["xml", "excel_xml", "csv", "json"]
     top_level_fields: list[DiscoveredField] = Field(default_factory=list)
     collections: list[DiscoveredCollection] = Field(default_factory=list)
 
 
-def detect_data_format(path: str | Path, configured: str = "auto") -> Literal["xml", "csv", "json"]:
-    if configured in ("xml", "csv", "json"):
-        return configured  # type: ignore[return-value]
+def _looks_like_spreadsheetml(p: Path) -> bool:
+    try:
+        head = p.read_bytes()[:4096]
+    except OSError:
+        return False
+    return (
+        b"urn:schemas-microsoft-com:office:spreadsheet" in head
+        or (b"<Workbook" in head and b"<Worksheet" in head)
+        or (b":Workbook" in head and b":Worksheet" in head)
+    )
+
+
+def detect_data_format(
+    path: str | Path, configured: str = "auto"
+) -> Literal["xml", "excel_xml", "csv", "json"]:
     p = Path(path)
+    if configured == "excel_xml":
+        return "excel_xml"
+    if configured in ("csv", "json"):
+        return configured  # type: ignore[return-value]
+    if configured == "xml":
+        return "excel_xml" if _looks_like_spreadsheetml(p) else "xml"
+
     ext = p.suffix.lower()
     if ext == ".xml":
-        return "xml"
+        return "excel_xml" if _looks_like_spreadsheetml(p) else "xml"
     if ext == ".json":
         return "json"
     if ext in (".csv", ".tsv", ".txt"):
         return "csv"
-    head = p.read_bytes()[:256].lstrip()
+    head = p.read_bytes()[:512].lstrip()
     if head.startswith(b"<"):
-        return "xml"
+        return "excel_xml" if _looks_like_spreadsheetml(p) else "xml"
     if head.startswith((b"{", b"[")):
         return "json"
     return "csv"
 
 
 class BaseDataDocument:
-    format_name: Literal["xml", "csv", "json"]
+    format_name: Literal["xml", "excel_xml", "csv", "json"]
 
     def query_scalar(self, path: str) -> str | None:
         raise NotImplementedError
@@ -335,10 +354,190 @@ def _eval_json_query(data: Any, expr: str) -> Any:
     return [m.value for m in parsed.find(data)]
 
 
+def _get_local_attr(el: etree._Element, local_attr_name: str) -> str | None:
+    for ak, av in el.attrib.items():
+        if _local_name(ak) == local_attr_name:
+            return av
+    return None
+
+
+def _clean_excel_number_str(raw: str) -> str:
+    """Clean IEEE-754 float noise from Excel SpreadsheetML numbers (e.g. '1.1000000000000001' -> '1.1')
+    while leaving normal 2..8 decimal prices completely untouched."""
+    s = raw.strip()
+    if not s:
+        return s
+    if "." in s and "e" not in s.lower():
+        frac = s.split(".", 1)[1]
+        if len(frac) <= 10:
+            return s
+    try:
+        from decimal import Decimal, ROUND_HALF_UP
+
+        d = Decimal(s)
+        if "." in s or "e" in s.lower():
+            q = d.quantize(Decimal("0.0000000001"), rounding=ROUND_HALF_UP).normalize()
+            formatted = format(q, "f")
+            if "." in formatted:
+                formatted = formatted.rstrip("0").rstrip(".")
+            return formatted or "0"
+    except Exception:
+        pass
+    return s
+
+
+class ExcelXmlDataDocument(BaseDataDocument):
+    """Native parser for Microsoft Office Excel 2003 XML (SpreadsheetML) exports (e.g. HM-Software HM-Exportdata),
+    properly handling sparse <Row ss:Index='...'> and <Cell ss:Index='...'> attributes."""
+
+    format_name: Literal["xml", "excel_xml", "csv", "json"] = "excel_xml"
+
+    def __init__(self, path: Path, config: DataSourceConfig):
+        parser = etree.XMLParser(recover=True, remove_blank_text=False, resolve_entities=False)
+        self.tree = etree.parse(str(path), parser)
+        self.root = self.tree.getroot()
+        self.doc_props: dict[str, str] = {}
+        self.sheets: dict[str, tuple[list[str], list[dict[str, str]]]] = {}
+
+        # Extract <DocumentProperties> scalars if present
+        for el in self.root.iter():
+            if not isinstance(el.tag, str):
+                continue
+            if _local_name(el.tag) == "DocumentProperties":
+                for child in el:
+                    if isinstance(child.tag, str):
+                        txt = "".join(child.itertext()).strip()
+                        if txt:
+                            self.doc_props[_local_name(child.tag)] = txt
+                break
+
+        # Parse every <Worksheet>
+        sheet_counter = 0
+        for ws in self.root.iter():
+            if not isinstance(ws.tag, str) or _local_name(ws.tag) != "Worksheet":
+                continue
+            sheet_counter += 1
+            ws_name = _get_local_attr(ws, "Name") or f"Sheet{sheet_counter}"
+            headers, rows = self._parse_worksheet(ws)
+            if headers:
+                self.sheets[ws_name] = (headers, rows)
+
+    @staticmethod
+    def _parse_worksheet(ws: etree._Element) -> tuple[list[str], list[dict[str, str]]]:
+        parsed_raw_rows: list[dict[int, str]] = []
+        for tbl in ws:
+            if not isinstance(tbl.tag, str) or _local_name(tbl.tag) != "Table":
+                continue
+            for row_el in tbl:
+                if not isinstance(row_el.tag, str) or _local_name(row_el.tag) != "Row":
+                    continue
+                col_idx = 0
+                row_map: dict[int, str] = {}
+                for cell in row_el:
+                    if not isinstance(cell.tag, str) or _local_name(cell.tag) != "Cell":
+                        continue
+                    idx_attr = _get_local_attr(cell, "Index")
+                    if idx_attr is not None:
+                        try:
+                            col_idx = int(idx_attr)
+                        except ValueError:
+                            col_idx += 1
+                    else:
+                        col_idx += 1
+
+                    val_str = ""
+                    dtype = ""
+                    for d_el in cell:
+                        if isinstance(d_el.tag, str) and _local_name(d_el.tag) in ("Data", "ss:Data"):
+                            dtype = _get_local_attr(d_el, "Type") or ""
+                            val_str = "".join(d_el.itertext()).strip()
+                            break
+                    if dtype == "Number" and val_str:
+                        val_str = _clean_excel_number_str(val_str)
+                    if val_str != "":
+                        row_map[col_idx] = val_str
+
+                    merge_across = _get_local_attr(cell, "MergeAcross")
+                    if merge_across is not None:
+                        try:
+                            col_idx += int(merge_across)
+                        except ValueError:
+                            pass
+                if row_map:
+                    parsed_raw_rows.append(row_map)
+
+        if not parsed_raw_rows:
+            return [], []
+
+        # First non-empty row is the header row (even if <Row ss:Index="2">)
+        header_row = parsed_raw_rows[0]
+        col_to_header: dict[int, str] = {}
+        headers_ordered: list[str] = []
+        used_names: set[str] = set()
+        for c_idx in sorted(header_row.keys()):
+            h_name = header_row[c_idx].strip() or f"Column_{c_idx}"
+            if h_name in used_names:
+                h_name = f"{h_name}_{c_idx}"
+            used_names.add(h_name)
+            col_to_header[c_idx] = h_name
+            headers_ordered.append(h_name)
+
+        data_rows: list[dict[str, str]] = []
+        for r_map in parsed_raw_rows[1:]:
+            row_dict: dict[str, str] = {}
+            for c_idx, cell_val in r_map.items():
+                h_key = col_to_header.get(c_idx, f"Column_{c_idx}")
+                if h_key not in col_to_header.values() and h_key not in headers_ordered:
+                    headers_ordered.append(h_key)
+                row_dict[h_key] = cell_val
+            if row_dict:
+                data_rows.append(row_dict)
+
+        return headers_ordered, data_rows
+
+    def _select_sheet_rows(self, lines_path: str) -> tuple[str, list[str], list[dict[str, str]]]:
+        if not self.sheets:
+            return "", [], []
+        clean_lp = (lines_path or "").strip()
+        if clean_lp in self.sheets:
+            h, r = self.sheets[clean_lp]
+            return clean_lp, h, r
+        for s_name, (h, r) in self.sheets.items():
+            if s_name and s_name in clean_lp:
+                return s_name, h, r
+        # Default to sheet with the most data rows
+        best_name = max(self.sheets.keys(), key=lambda k: len(self.sheets[k][1]))
+        h, r = self.sheets[best_name]
+        return best_name, h, r
+
+    def query_scalar(self, path: str) -> str | None:
+        if not path:
+            return None
+        clean = path.strip("/")
+        if clean in self.doc_props:
+            return self.doc_props[clean]
+        last_seg = clean.split("/")[-1]
+        if last_seg in self.doc_props:
+            return self.doc_props[last_seg]
+        _, _, rows = self._select_sheet_rows("*")
+        if rows:
+            for r in rows:
+                val = r.get(path) or r.get(last_seg)
+                if val and str(val).strip():
+                    return str(val).strip()
+        return None
+
+    def iter_rows(self, lines_path: str) -> list[RowAccessor]:
+        _, _, rows = self._select_sheet_rows(lines_path)
+        return [DictRowAccessor(r) for r in rows]
+
+
 def load_data_document(path: str | Path, config: DataSourceConfig | None = None) -> BaseDataDocument:
     cfg = config or DataSourceConfig()
     p = Path(path)
     fmt = detect_data_format(p, cfg.format)
+    if fmt == "excel_xml":
+        return ExcelXmlDataDocument(p, cfg)
     if fmt == "xml":
         return XmlDataDocument(p, cfg)
     if fmt == "json":
@@ -351,6 +550,38 @@ def inspect_data_file(path: str | Path, config: DataSourceConfig | None = None) 
     cfg = config or DataSourceConfig()
     p = Path(path)
     fmt = detect_data_format(p, cfg.format)
+
+    if fmt == "excel_xml":
+        ex_doc = ExcelXmlDataDocument(p, cfg)
+        top_fields = [
+            DiscoveredField(path=k, sample_values=[v[:80]])
+            for k, v in ex_doc.doc_props.items()
+        ]
+        collections: list[DiscoveredCollection] = []
+        for ws_name, (headers, rows) in ex_doc.sheets.items():
+            ws_fields: list[DiscoveredField] = []
+            for h in headers:
+                samples: list[str] = []
+                for r in rows[:25]:
+                    v = r.get(h)
+                    if v and v not in samples:
+                        samples.append(v[:80])
+                    if len(samples) >= 3:
+                        break
+                ws_fields.append(DiscoveredField(path=h, sample_values=samples))
+            collections.append(
+                DiscoveredCollection(
+                    lines_path=ws_name,
+                    count=len(rows),
+                    fields=ws_fields,
+                )
+            )
+        collections.sort(key=lambda c: c.count, reverse=True)
+        return DataInspectionResult(
+            detected_format="excel_xml",
+            top_level_fields=top_fields,
+            collections=collections,
+        )
 
     if fmt == "csv":
         doc = CsvDataDocument(p, cfg)

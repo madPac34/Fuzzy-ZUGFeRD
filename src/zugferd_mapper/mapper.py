@@ -234,7 +234,14 @@ def map_invoice(
             return None
         val: Any = None
         if lrule.path:
-            val = row.get(lrule.path)
+            if isinstance(lrule.path, list):
+                for candidate_p in lrule.path:
+                    v = row.get(candidate_p)
+                    if v is not None and str(v).strip() != "":
+                        val = v
+                        break
+            else:
+                val = row.get(lrule.path)
         elif lrule.template:
             val = render_template(lrule.template, flat_ctx)
         elif lrule.static is not None:
@@ -306,6 +313,9 @@ def map_invoice(
         if not base_qty or base_qty == 0:
             base_qty = Decimal("1")
 
+        disc_raw = _eval_line_rule(row, flat_ctx, lf.get("line_discount_amount"))
+        disc_amt = abs(d) if (disc_raw is not None and (d := parse_decimal(disc_raw)) is not None and d != 0) else None
+
         line_net_raw = _eval_line_rule(row, flat_ctx, lf.get("line_net_amount"))
         line_net = parse_decimal(line_net_raw) if line_net_raw is not None else None
 
@@ -349,6 +359,7 @@ def map_invoice(
             unit_code=unit_code,
             net_unit_price=net_price,
             price_base_quantity=base_qty,
+            line_discount_amount=disc_amt,
             line_net_amount=line_net,
             vat_category=vat_cat,
             vat_rate=vat_rate,

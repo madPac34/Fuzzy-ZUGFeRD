@@ -24,7 +24,7 @@ class CommentFoldRule(BaseModel):
 
 
 class DataSourceConfig(BaseModel):
-    format: Literal["auto", "xml", "csv", "json"] = "auto"
+    format: Literal["auto", "xml", "excel_xml", "csv", "json"] = "auto"
     encoding: str = "utf-8"
     csv_delimiter: str = ";"
     namespaces: dict[str, str] = Field(default_factory=dict)
@@ -59,7 +59,7 @@ class FieldRule(BaseModel):
 
 
 class LineFieldRule(BaseModel):
-    path: str | None = None
+    path: str | list[str] | None = None
     static: Any = None
     template: str | None = None
     transforms: list[str] = Field(default_factory=list)
@@ -121,7 +121,7 @@ class MappingProfile(BaseModel):
         raw_line_fields = data.get("line_fields") or {}
         norm_lines: dict[str, Any] = {}
         for k, v in raw_line_fields.items():
-            if isinstance(v, str):
+            if isinstance(v, (str, list)):
                 norm_lines[k] = {"path": v}
             else:
                 norm_lines[k] = v

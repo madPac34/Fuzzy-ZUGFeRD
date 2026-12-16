@@ -391,21 +391,47 @@ def normalize_iban(value: Any) -> str | None:
     return cleaned or None
 
 
-def render_template(template: str, context: dict[str, Any]) -> str | None:
-    """Safely render '{FieldA} (LS: {FieldB})' omitting empty tokens cleanly."""
-    if not template:
+def normalize_vat_percent(value: Any) -> Decimal | None:
+    """Normalize VAT rates whether exported as '19' / '19,00' or Excel fractional '0.19' / '0,07'."""
+    dec = parse_decimal(value)
+    if dec is None:
         return None
+    if Decimal("0") < abs(dec) < Decimal("1"):
+        return dec * Decimal("100")
+    return dec
+
+
+def _render_single_clause(clause: str, context: dict[str, Any]) -> str:
+    tokens = re.findall(r"\{([^{}]+)\}", clause)
+    if tokens:
+        has_any_val = any(
+            context.get(t.strip()) is not None and str(context.get(t.strip())).strip() != ""
+            for t in tokens
+        )
+        if not has_any_val:
+            return ""
 
     def repl(match: re.Match[str]) -> str:
         key = match.group(1).strip()
         val = context.get(key)
         return "" if val is None else str(val).strip()
 
-    rendered = re.sub(r"\{([^{}]+)\}", repl, template)
-    # Clean dangling empty parentheses like '(LS: )' or '()'
+    rendered = re.sub(r"\{([^{}]+)\}", repl, clause)
     rendered = re.sub(r"\(\s*[A-Za-zÄÖÜäöüß\-\.]*\s*:\s*\)", "", rendered)
     rendered = re.sub(r"\(\s*\)", "", rendered)
     rendered = re.sub(r"\s{2,}", " ", rendered).strip(" -|;,").strip()
+    return rendered
+
+
+def render_template(template: str, context: dict[str, Any]) -> str | None:
+    """Safely render '{FieldA} (LS: {FieldB})' or 'Probe: {A} | Auftrag: {B}' omitting empty clauses cleanly."""
+    if not template:
+        return None
+    if " | " in template:
+        parts = [_render_single_clause(c, context) for c in template.split(" | ")]
+        joined = " | ".join(p for p in parts if p)
+        return joined or None
+    rendered = _render_single_clause(template, context)
     return rendered or None
 
 
@@ -431,6 +457,8 @@ def apply_transforms(
             cur = str(cur).strip().upper()
         elif t_clean == "parse_decimal":
             cur = parse_decimal(cur)
+        elif t_clean == "normalize_vat_percent":
+            cur = normalize_vat_percent(cur)
         elif t_clean == "parse_date":
             cur = parse_date_value(cur)
         elif t_clean == "map_unit":
