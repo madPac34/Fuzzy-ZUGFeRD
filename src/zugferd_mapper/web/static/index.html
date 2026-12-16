@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2" />
 </head>
 <body>
   <header class="topbar">
@@ -59,6 +59,11 @@
               <option value="first">Page 1 (Header / Parties)</option>
               <option value="last">Last Page (Footer / Totals)</option>
             </select>
+            <select id="pdf-zoom-select" aria-label="PDF zoom level">
+              <option value="zoom-fit-page">Fit Full Page</option>
+              <option value="zoom-fit-width" selected>Fit Width</option>
+              <option value="zoom-150">Zoom 150%</option>
+            </select>
             <select id="pdf-ocr-mode" aria-label="OCR extraction mode">
               <option value="auto">Auto (Text + Tesseract)</option>
               <option value="force_ocr">Force Tesseract OCR</option>
@@ -72,11 +77,11 @@
           <button id="cancel-picker-btn" class="btn btn-sm" type="button">Cancel</button>
         </div>
 
-        <div class="pdf-stage-wrap">
+        <div id="pdf-stage-wrap" class="pdf-stage-wrap">
           <div id="pdf-empty-placeholder" class="empty-state">
             Load a sample invoice pair or upload an old PDF + XML/CSV/JSON export to inspect Page 1 &amp; Last Page and draw OCR zones.
           </div>
-          <div id="pdf-canvas-container" class="pdf-canvas-container hidden">
+          <div id="pdf-canvas-container" class="pdf-canvas-container zoom-fit-width hidden">
             <img id="pdf-page-img" alt="Rendered invoice PDF page" />
             <div id="saved-zones-layer"></div>
             <div id="active-selection-rect" class="selection-rect hidden"></div>
@@ -330,6 +335,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

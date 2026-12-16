@@ -160,8 +160,14 @@ class PdfPageExtractor:
             p = pdf.pages[page_idx]
             target = p
             if bbox is not None:
-                w, h = float(p.width), float(p.height)
-                crop_box = (bbox[0] * w, bbox[1] * h, bbox[2] * w, bbox[3] * h)
+                px0, ptop, px1, pbot = [float(v) for v in p.bbox]
+                pw, ph = px1 - px0, pbot - ptop
+                crop_box = (
+                    px0 + bbox[0] * pw,
+                    ptop + bbox[1] * ph,
+                    px0 + bbox[2] * pw,
+                    ptop + bbox[3] * ph,
+                )
                 target = p.within_bbox(crop_box, strict=False)
             txt = target.extract_text(x_tolerance=2, y_tolerance=3) or ""
             return txt

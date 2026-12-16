@@ -165,14 +165,20 @@
 
   // Interactive Bounding-Box Drawing on PDF Canvas
   function setupCanvasInteractions() {
+    const stageWrap = el("pdf-stage-wrap");
     const container = el("pdf-canvas-container");
+    const imgEl = el("pdf-page-img");
     const rectEl = el("active-selection-rect");
     let dragging = false;
     let startX = 0;
     let startY = 0;
 
     function relCoords(ev) {
-      const bounds = container.getBoundingClientRect();
+      // Measure directly against the rendered <img> element so scrolling or container sizing never clamps y
+      const bounds = imgEl.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) {
+        return { x: 0, y: 0 };
+      }
       const x = Math.max(0, Math.min(1, (ev.clientX - bounds.left) / bounds.width));
       const y = Math.max(0, Math.min(1, (ev.clientY - bounds.top) / bounds.height));
       return { x, y };
@@ -194,6 +200,15 @@
 
     window.addEventListener("mousemove", (ev) => {
       if (!dragging) return;
+      if (stageWrap) {
+        const sb = stageWrap.getBoundingClientRect();
+        const edgeZone = 32;
+        if (ev.clientY > sb.bottom - edgeZone) {
+          stageWrap.scrollTop += 18;
+        } else if (ev.clientY < sb.top + edgeZone) {
+          stageWrap.scrollTop -= 18;
+        }
+      }
       const pt = relCoords(ev);
       const x0 = Math.min(startX, pt.x);
       const y0 = Math.min(startY, pt.y);
@@ -213,7 +228,7 @@
       const y0 = Number(Math.min(startY, pt.y).toFixed(4));
       const x1 = Number(Math.max(startX, pt.x).toFixed(4));
       const y1 = Number(Math.max(startY, pt.y).toFixed(4));
-      if (x1 - x0 < 0.01 || y1 - y0 < 0.01) {
+      if (x1 - x0 < 0.008 || y1 - y0 < 0.008) {
         rectEl.classList.add("hidden");
         return;
       }
@@ -760,6 +775,14 @@
     });
 
     el("pdf-page-select").addEventListener("change", () => refreshPdfPageImage());
+    const zoomSel = el("pdf-zoom-select");
+    if (zoomSel) {
+      zoomSel.addEventListener("change", () => {
+        const cont = el("pdf-canvas-container");
+        cont.classList.remove("zoom-fit-page", "zoom-fit-width", "zoom-150");
+        cont.classList.add(zoomSel.value);
+      });
+    }
     el("pdf-ocr-mode").addEventListener("change", () => {
       if (state.lastBbox) testLiveZoneExtraction();
     });

@@ -292,17 +292,19 @@ textarea:focus {
 /* PDF Canvas Viewport */
 .pdf-stage-wrap {
   position: relative;
+  display: block;
+  text-align: center;
   background: hsl(214, 18%, 90%);
   padding: 12px;
-  max-height: 560px;
+  max-height: 680px;
   overflow: auto;
-  display: flex;
-  justify-content: center;
 }
 
 .pdf-canvas-container {
   position: relative;
   display: inline-block;
+  vertical-align: top;
+  text-align: left;
   user-select: none;
   box-shadow: var(--shadow-md);
   background: #ffffff;
@@ -314,6 +316,31 @@ textarea:focus {
   max-width: 100%;
   height: auto;
   pointer-events: none;
+}
+
+.pdf-canvas-container.zoom-fit-page img {
+  max-height: 640px;
+  width: auto;
+  max-width: 100%;
+}
+
+.pdf-canvas-container.zoom-fit-width {
+  width: 100%;
+}
+
+.pdf-canvas-container.zoom-fit-width img {
+  width: 100%;
+  height: auto;
+}
+
+.pdf-canvas-container.zoom-150 {
+  width: 150%;
+}
+
+.pdf-canvas-container.zoom-150 img {
+  width: 100%;
+  max-width: none;
+  height: auto;
 }
 
 .zone-overlay {
