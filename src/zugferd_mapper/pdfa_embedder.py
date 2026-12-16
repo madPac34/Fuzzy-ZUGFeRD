@@ -7,6 +7,8 @@ from pathlib import Path
 
 from facturx import generate_from_file
 
+from zugferd_mapper.system_tools import bootstrap_external_tools
+
 
 class PdfAConversionError(RuntimeError):
     pass
@@ -14,13 +16,14 @@ class PdfAConversionError(RuntimeError):
 
 def convert_to_pdfa3b(input_pdf: str | Path, output_pdfa: str | Path) -> Path:
     """Upgrade any normal/legacy PDF (including multi-hundred-page invoices) to strict PDF/A-3b."""
+    tools = bootstrap_external_tools()
     in_path = Path(input_pdf).resolve()
     out_path = Path(output_pdfa).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Primary strategy: ocrmypdf --skip-text --output-type pdfa-3 --optimize 0
     # Uses Ghostscript + pikepdf + sRGB ICC OutputIntent without re-OCR'ing or recompressing 100s of pages.
-    ocrmypdf_bin = shutil.which("ocrmypdf")
+    ocrmypdf_bin = tools.get("ocrmypdf") or shutil.which("ocrmypdf")
     if ocrmypdf_bin:
         cmd = [
             ocrmypdf_bin,
@@ -38,24 +41,37 @@ def convert_to_pdfa3b(input_pdf: str | Path, output_pdfa: str | Path) -> Path:
             return out_path
 
     # Fallback strategy: direct Ghostscript PDF/A-3b conversion with explicit sRGB ICC OutputIntent
-    gs_bin = shutil.which("gs")
+    gs_bin = (
+        tools.get("ghostscript")
+        or shutil.which("gs")
+        or shutil.which("gswin64c")
+        or shutil.which("gswin32c")
+    )
     if not gs_bin:
-        raise PdfAConversionError("Neither ocrmypdf nor Ghostscript (gs) succeeded or was found.")
+        raise PdfAConversionError(
+            "Neither ocrmypdf nor Ghostscript (gs / gswin64c.exe) succeeded or was found. "
+            "Run install_windows.bat (Windows) or ./scripts/setup_env.sh (Linux)."
+        )
 
+    gs_root = Path(gs_bin).resolve().parents[1]
     icc_candidates = [
+        gs_root / "iccprofiles" / "srgb.icc",
         Path("/usr/share/color/icc/sRGB.icc"),
         Path("/usr/share/ghostscript/10.02.1/iccprofiles/srgb.icc"),
     ]
     icc_path = next((p for p in icc_candidates if p.exists()), None)
     if icc_path is None:
-        # Locate ghostscript bundled srgb.icc dynamically
-        found = list(Path("/usr/share/ghostscript").rglob("srgb.icc"))
-        if found:
-            icc_path = found[0]
+        for search_dir in (gs_root, Path("/usr/share/ghostscript")):
+            if search_dir.exists():
+                found = list(search_dir.rglob("srgb.icc"))
+                if found:
+                    icc_path = found[0]
+                    break
 
     with tempfile.TemporaryDirectory() as tmpdir:
         pdfa_def = Path(tmpdir) / "pdfa_def.ps"
-        icc_str = str(icc_path) if icc_path else "srgb.icc"
+        # Always use forward slashes inside PostScript string literals so Windows backslashes aren't parsed as escapes
+        icc_str = icc_path.resolve().as_posix() if icc_path else "srgb.icc"
         pdfa_def.write_text(
             f"""%!
 [ /Title (Invoice)

@@ -12,9 +12,11 @@ build/
 .mypy_cache/
 .ruff_cache/
 
-# Downloaded external binaries / validators (installed via scripts/setup_env.sh)
+# Downloaded external binaries / validators / OCR language packs
 tools/*.jar
 tools/*.zip
+tools/tessdata/
+tools/*.traineddata
 
 # Invoice input/output directories & generated samples
 # IMPORTANT: Keep real invoices and customer exports out of public git history!

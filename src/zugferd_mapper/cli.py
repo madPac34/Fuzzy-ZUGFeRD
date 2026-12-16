@@ -261,11 +261,52 @@ def batch(
 
 
 @app.command()
+def doctor() -> None:
+    """Verify all external binaries (Ghostscript, Tesseract DE/EN, OCRmyPDF, Java, Mustang-CLI) are installed."""
+    from zugferd_mapper.system_tools import bootstrap_external_tools, check_tesseract_languages
+
+    tools = bootstrap_external_tools()
+    langs = check_tesseract_languages(tools.get("tesseract"))
+
+    tbl = Table(title="ZUGFeRD Forge Environment Doctor", show_lines=True)
+    tbl.add_column("Component", style="bold")
+    tbl.add_column("Status")
+    tbl.add_column("Resolved Path / Details")
+
+    missing_required = False
+    checks = [
+        ("Python Runtime", True, tools.get("python") or ""),
+        ("Ghostscript (PDF/A-3b)", bool(tools.get("ghostscript")), tools.get("ghostscript") or "MISSING (install Ghostscript)"),
+        ("Tesseract OCR", bool(tools.get("tesseract")), tools.get("tesseract") or "MISSING (install UB-Mannheim Tesseract)"),
+        ("Tesseract Languages (deu+eng)", "deu" in langs and "eng" in langs, f"Installed: {', '.join(langs[:12])}" if langs else "MISSING deu/eng traineddata"),
+        ("OCRmyPDF (optional accelerator)", bool(tools.get("ocrmypdf")), tools.get("ocrmypdf") or "Not found (will use Ghostscript fallback)"),
+        ("Java Runtime (Mustang Validator)", bool(tools.get("java")), tools.get("java") or "MISSING (install Java 17+ / Temurin JRE)"),
+        ("Mustang-CLI-2.26.0.jar", bool(tools.get("mustang_jar")), tools.get("mustang_jar") or "MISSING (tools/Mustang-CLI-2.26.0.jar)"),
+    ]
+
+    for label, ok, detail in checks:
+        is_optional = "optional" in label.lower()
+        if not ok and not is_optional:
+            missing_required = True
+        badge = "[bold green]OK[/bold green]" if ok else ("[yellow]OPTIONAL[/yellow]" if is_optional else "[bold red]MISSING[/bold red]")
+        tbl.add_row(label, badge, detail)
+
+    console.print(tbl)
+    if missing_required:
+        console.print("[bold red]Some required dependencies are missing.[/bold red] Run [bold]install_windows.bat[/bold] (Windows) or [bold]./scripts/setup_env.sh[/bold] (Linux).")
+        raise typer.Exit(code=1)
+    console.print("[bold green]All required ZUGFeRD generation, OCR, and validation tools are ready![/bold green]")
+
+
+@app.command()
 def serve(
     host: Annotated[str, typer.Option("--host", help="Bind host")] = "127.0.0.1",
     port: Annotated[int, typer.Option("--port", help="Bind port")] = 8000,
 ) -> None:
     """Launch the local ZUGFeRD Profile Studio & Batch Runner Web UI."""
+    from zugferd_mapper.system_tools import bootstrap_external_tools
+
+    bootstrap_external_tools()
     console.print(f"[bold cyan]Starting ZUGFeRD EN 16931 Studio on http://{host}:{port}[/bold cyan]")
     uvicorn.run("zugferd_mapper.web.app:app", host=host, port=port, reload=False)
 

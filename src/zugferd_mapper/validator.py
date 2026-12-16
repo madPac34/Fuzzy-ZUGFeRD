@@ -8,7 +8,7 @@ from typing import Literal
 from lxml import etree
 from pydantic import BaseModel, Field
 
-DEFAULT_MUSTANG_JAR = Path(__file__).resolve().parents[2] / "tools" / "Mustang-CLI-2.26.0.jar"
+from zugferd_mapper.system_tools import DEFAULT_MUSTANG_JAR, bootstrap_external_tools
 
 
 class ValidationMessage(BaseModel):
@@ -35,8 +35,9 @@ def validate_with_mustang(
     timeout_seconds: int = 120,
 ) -> ValidationReport:
     """Validate a generated ZUGFeRD PDF offline using Mustangproject CLI (veraPDF + EN 16931 Schematron)."""
+    tools = bootstrap_external_tools()
     jar_path = Path(mustang_jar) if mustang_jar else DEFAULT_MUSTANG_JAR
-    java_bin = shutil.which("java")
+    java_bin = tools.get("java") or shutil.which("java")
 
     if not java_bin or not jar_path.exists():
         return ValidationReport(

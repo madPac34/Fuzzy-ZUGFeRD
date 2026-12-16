@@ -852,8 +852,8 @@
         });
         tbody.innerHTML = (res.results || [])
           .map((r) => {
-            const pdfName = r.pdf_path.split("/").pop();
-            const dataName = r.data_path.split("/").pop();
+            const pdfName = r.pdf_path.split(/[\\/]/).pop();
+            const dataName = r.data_path.split(/[\\/]/).pop();
             const linesCnt = r.mapping?.total_lines_count ?? 0;
             const gross = r.reconciliation?.computed_totals?.grand_total_amount ?? "-";
             const recSt = r.reconciliation?.status ?? "-";
@@ -871,7 +871,7 @@
                 <td><span class="badge badge-neutral">${escapeHtml(recSt)}</span></td>
                 <td><span class="badge ${stCls}">${escapeHtml(r.status)}${escapeHtml(missingTxt)}</span></td>
                 <td>
-                  <button class="btn btn-sm" type="button" onclick="openBatchFileInStudio('${escapeHtml(r.pdf_path)}')">Open in Studio</button>
+                  <button class="btn btn-sm" type="button" data-pdf-path="${escapeHtml(r.pdf_path)}" onclick="openBatchFileInStudio(this.dataset.pdfPath)">Open in Studio</button>
                 </td>
               </tr>`;
           })

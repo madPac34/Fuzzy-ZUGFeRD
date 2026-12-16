@@ -11,6 +11,8 @@ import pytesseract
 from PIL import Image
 from pydantic import BaseModel
 
+from zugferd_mapper.system_tools import LOCAL_TESSDATA_DIR, bootstrap_external_tools
+
 
 class ZoneExtractionResult(BaseModel):
     text: str
@@ -74,6 +76,7 @@ class PdfPageExtractor:
         ocr_lang: str = "deu+eng",
         dpi: int = 300,
     ):
+        bootstrap_external_tools()
         self.pdf_path = Path(pdf_path)
         self.default_ocr_mode = default_ocr_mode
         self.ocr_lang = ocr_lang
@@ -179,10 +182,14 @@ class PdfPageExtractor:
             target_img = img.crop(px_box)
         # PSM 6 works accurately on cropped invoice blocks / zones; PSM 3/4 on full pages
         psm = "6" if bbox is not None else "3"
+        cfg = f"--oem 3 --psm {psm}"
+        if (LOCAL_TESSDATA_DIR / "deu.traineddata").is_file():
+            tess_posix = LOCAL_TESSDATA_DIR.resolve().as_posix()
+            cfg = f'--tessdata-dir "{tess_posix}" {cfg}'
         return pytesseract.image_to_string(
             target_img,
             lang=self.ocr_lang,
-            config=f"--oem 3 --psm {psm}",
+            config=cfg,
         )
 
 
