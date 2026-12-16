@@ -43,7 +43,9 @@ Strictly offline Python CLI & local Web UI Studio to generate validated **ZUGFeR
   --out-dir outbox
 
 # 6. Launch the interactive local Web UI Studio
-.venv/bin/zugferd-map serve --host 127.0.0.1 --port 8000
+./start_server.sh                  # Linux / macOS / WSL (supports --port, --host, --open, --samples)
+# Or on Windows:
+# start_server.bat
 ```
 
 ## Running Tests
