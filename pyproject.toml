@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zugferd-mapper"
+version = "0.1.0"
+description = "Universal offline ZUGFeRD 2.x (EN 16931) dynamic mapping, OCR extraction, and PDF/A-3b generation framework"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.7",
+    "PyYAML>=6.0",
+    "lxml>=5.0",
+    "jsonpath-ng>=1.6",
+    "pdfplumber>=0.11",
+    "pypdfium2>=4.30",
+    "pytesseract>=0.3.10",
+    "Pillow>=10.3",
+    "drafthorse>=2.3.0",
+    "factur-x>=3.2",
+    "pikepdf>=9.0",
+    "typer>=0.12",
+    "rich>=13.7",
+    "fastapi>=0.111",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+    "reportlab>=4.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+zugferd-map = "zugferd_mapper.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

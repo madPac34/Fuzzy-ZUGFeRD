@@ -1,0 +1,144 @@
+profile_name: example_legacy_csv
+description: "Maps rasterized scanned PDF (Tesseract DE/EN OCR) + semicolon CSV export into ZUGFeRD EN 16931"
+target_profile: EN16931
+default_country: DE
+default_unit_code: C62
+require_delivery_date: true
+
+data_source:
+  format: csv
+  encoding: utf-8
+  csv_delimiter: ";"
+  lines_path: "*"
+
+pdf_extraction:
+  ocr_mode: auto
+  ocr_lang: deu+eng
+  dpi: 300
+  zones:
+    scan_header_right:
+      page: first
+      bbox: [0.50, 0.08, 0.96, 0.27]
+    scan_buyer_box:
+      page: first
+      bbox: [0.05, 0.13, 0.49, 0.25]
+    scan_totals_box:
+      page: last
+      bbox: [0.46, 0.62, 0.96, 0.78]
+    scan_footer_box:
+      page: last
+      bbox: [0.05, 0.78, 0.96, 0.92]
+
+fields:
+  header.invoice_number:
+    - source: pdf
+      zone: scan_header_right
+      regex: "Rechnungsnummer:\\s*(?P<value>[A-Z0-9\\-]+)"
+  header.issue_date:
+    - source: pdf
+      zone: scan_header_right
+      regex: "Rechnungsdatum:\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+  header.delivery_date:
+    - source: pdf
+      zone: scan_header_right
+      regex: "Leistungsdatum:\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+  header.buyer_reference:
+    - source: pdf
+      zone: scan_header_right
+      regex: "Kunden-Nr\\.:\\s*(?P<value>[A-Z0-9\\-]+)"
+
+  seller.name:
+    - source: static
+      value: "Beispiel Maschinenbau GmbH"
+  seller.street:
+    - source: static
+      value: "Musterpark 7"
+  seller.postal_code:
+    - source: static
+      value: "83022"
+  seller.city:
+    - source: static
+      value: "Rosenheim"
+  seller.country_code:
+    - source: static
+      value: "DE"
+  seller.vat_id:
+    - source: pdf
+      zone: scan_footer_box
+      regex: "USt-IdNr\\.:\\s*(?P<value>DE\\d{9})"
+
+  buyer.name:
+    - source: pdf_address_block
+      zone: scan_buyer_box
+      address_part: name
+  buyer.street:
+    - source: pdf_address_block
+      zone: scan_buyer_box
+      address_part: street
+  buyer.postal_code:
+    - source: pdf_address_block
+      zone: scan_buyer_box
+      address_part: postal_code
+  buyer.city:
+    - source: pdf_address_block
+      zone: scan_buyer_box
+      address_part: city
+  buyer.country_code:
+    - source: static
+      value: "DE"
+
+  payment.means_code:
+    - source: static
+      value: "58"
+  payment.iban:
+    - source: pdf
+      zone: scan_footer_box
+      regex: "IBAN:\\s*(?P<value>[A-Z]{2}\\d{2}[A-Z0-9\\s]+)"
+      transforms: [normalize_iban]
+  payment.due_date:
+    - source: pdf
+      zone: scan_footer_box
+      regex: "Fälligkeitsdatum:\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+
+  extracted_totals.pdf_net_total:
+    - source: pdf
+      zone: scan_totals_box
+      regex: "Summe Netto:\\s*(?P<value>[\\d\\.,]+)"
+      transforms: [parse_decimal]
+  extracted_totals.pdf_gross_total:
+    - source: pdf
+      zone: scan_totals_box
+      regex: "Gesamtbetrag Brutto:\\s*(?P<value>[\\d\\.,]+)"
+      transforms: [parse_decimal]
+
+line_fields:
+  line_id:
+    path: Pos
+  seller_item_id:
+    path: ArtikelNr
+  name:
+    path: Bezeichnung
+  quantity:
+    path: Menge
+    transforms: [parse_decimal]
+  unit_code:
+    path: Einheit
+    transforms: [map_unit]
+  net_unit_price:
+    path: Einzelpreis
+    transforms: [parse_decimal]
+  line_net_amount:
+    path: ZeilenNetto
+    transforms: [parse_decimal]
+  vat_rate:
+    path: MwSt
+    transforms: [parse_decimal]
+
+reconciliation:
+  enabled: true
+  compare_pdf_gross: true
+  compare_pdf_net: true
+  rounding_tolerance: "0.02"

@@ -1,0 +1,186 @@
+profile_name: example_legacy_xml
+description: "Maps legacy AS400 collective XML line items + Page 1 / Last Page PDF metadata into ZUGFeRD EN 16931"
+target_profile: EN16931
+default_country: DE
+default_unit_code: C62
+require_delivery_date: true
+
+data_source:
+  format: xml
+  encoding: utf-8
+  lines_path: /LegacyWarenwirtschaftExport/PositionenListe/Pos
+  skip_row_if:
+    - field: "@PosTyp"
+      equals: SUBTOTAL
+  fold_comment_row:
+    when:
+      field: "@PosTyp"
+      equals: TEXT
+    text_path: Bezeichnung
+    attach_to: next
+    target_field: description
+
+pdf_extraction:
+  ocr_mode: auto
+  ocr_lang: deu+eng
+  dpi: 300
+  zones:
+    header_meta:
+      page: first
+      bbox: [0.52, 0.08, 0.96, 0.28]
+      ocr_mode: inherit
+    buyer_window:
+      page: first
+      bbox: [0.05, 0.13, 0.50, 0.26]
+      ocr_mode: inherit
+    footer_summary:
+      page: last
+      bbox: [0.45, 0.62, 0.96, 0.80]
+      ocr_mode: inherit
+    footer_legal:
+      page: last
+      bbox: [0.04, 0.78, 0.96, 0.94]
+      ocr_mode: inherit
+
+fields:
+  header.invoice_number:
+    - source: pdf
+      zone: header_meta
+      regex: "Rechnungsnummer:\\s*(?P<value>[A-Z0-9\\-]+)"
+  header.issue_date:
+    - source: pdf
+      zone: header_meta
+      regex: "Rechnungsdatum:\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+  header.delivery_date:
+    - source: pdf
+      zone: header_meta
+      regex: "Lieferdatum:\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+  header.buyer_reference:
+    - source: pdf
+      zone: header_meta
+      regex: "Kunden-Nr\\.:\\s*(?P<value>[A-Z0-9\\-]+)"
+  header.order_reference:
+    - source: pdf
+      zone: header_meta
+      regex: "Bestellnummer:\\s*(?P<value>[A-Z0-9\\-]+)"
+
+  seller.name:
+    - source: static
+      value: "Muster Lieferant GmbH"
+  seller.street:
+    - source: static
+      value: "Musterstr. 1"
+  seller.postal_code:
+    - source: static
+      value: "80331"
+  seller.city:
+    - source: static
+      value: "München"
+  seller.country_code:
+    - source: static
+      value: "DE"
+  seller.vat_id:
+    - source: pdf
+      zone: footer_legal
+      regex: "USt-IdNr\\.:\\s*(?P<value>DE\\d{9})"
+
+  buyer.name:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: name
+  buyer.street:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: street
+  buyer.postal_code:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: postal_code
+  buyer.city:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: city
+  buyer.country_code:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: country_code
+  buyer.vat_id:
+    - source: pdf
+      zone: header_meta
+      regex: "Kunden-USt-IdNr\\.:\\s*(?P<value>[A-Z]{2}\\d+)"
+
+  payment.means_code:
+    - source: static
+      value: "58"
+  payment.iban:
+    - source: pdf
+      zone: footer_legal
+      regex: "IBAN:\\s*(?P<value>[A-Z]{2}\\d{2}[A-Z0-9]+)"
+      transforms: [normalize_iban]
+  payment.bic:
+    - source: pdf
+      zone: footer_legal
+      regex: "BIC:\\s*(?P<value>[A-Z0-9]{8,11})"
+  payment.payment_terms:
+    - source: pdf
+      zone: footer_legal
+      regex: "Zahlungsbedingungen:\\s*(?P<value>.+)"
+  payment.due_date:
+    - source: pdf
+      zone: footer_legal
+      regex: "Fälligkeitsdatum:\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+
+  extracted_totals.pdf_net_total:
+    - source: pdf
+      zone: footer_summary
+      regex: "Summe Netto:\\s*(?P<value>[\\d\\.,]+)"
+      transforms: [parse_decimal]
+  extracted_totals.pdf_vat_total:
+    - source: pdf
+      zone: footer_summary
+      regex: "Umsatzsteuer gesamt:\\s*(?P<value>[\\d\\.,]+)"
+      transforms: [parse_decimal]
+  extracted_totals.pdf_gross_total:
+    - source: pdf
+      zone: footer_summary
+      regex: "Rechnungsbetrag Brutto:\\s*(?P<value>[\\d\\.,]+)"
+      transforms: [parse_decimal]
+
+line_fields:
+  line_id:
+    path: "@LaufNr"
+  seller_item_id:
+    path: ArtNr
+  name:
+    path: Bezeichnung
+  description:
+    template: "Lieferschein: {LieferscheinNr}"
+  quantity:
+    path: Menge
+    transforms: [parse_decimal]
+  unit_code:
+    path: ME
+    transforms: [map_unit]
+  net_unit_price:
+    path: EinzelpreisNetto
+    transforms: [parse_decimal]
+  line_net_amount:
+    path: PosNetto
+    transforms: [parse_decimal]
+  vat_rate:
+    path: MwStSatz
+    transforms: [parse_decimal]
+
+unit_map:
+  Stk: H87
+  Psch: LS
+
+reconciliation:
+  enabled: true
+  compare_pdf_gross: true
+  compare_pdf_net: true
+  compare_pdf_vat: true
+  rounding_tolerance: "0.02"

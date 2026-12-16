@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ZUGFeRD Forge — Universal Offline EN 16931 Profile &amp; OCR Studio</title>
+  <meta name="description" content="Offline ZUGFeRD 2.x (EN 16931) invoice mapping studio with Page 1 &amp; Last Page Tesseract OCR zone picker, dynamic XML/CSV/JSON mapping profiles, totals reconciliation, and Mustang PDF/A-3b validation." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <h1>ZUGFeRD Forge</h1>
+      <span class="spec-tag">EN 16931 · PDF/A-3b · Offline OCR</span>
+      <span id="active-doc-indicator" class="badge badge-neutral">No invoice loaded</span>
+    </div>
+    <nav class="nav-mode-switch" aria-label="Workspace mode">
+      <button id="nav-studio-btn" class="mode-btn active" type="button">Interactive Mapper &amp; Studio</button>
+      <button id="nav-batch-btn" class="mode-btn" type="button">Batch Folder Runner</button>
+    </nav>
+  </header>
+
+  <!-- STUDIO WORKSPACE -->
+  <main id="studio-view">
+    <section class="toolbar" aria-label="Document and profile controls">
+      <div class="toolbar-group">
+        <label for="sample-select" class="field-label" style="margin:0;">Sample:</label>
+        <select id="sample-select" aria-label="Select sample invoice fixture">
+          <option value="">-- Load sample pair --</option>
+        </select>
+        <button id="open-upload-modal-btn" class="btn" type="button">Upload PDF + XML/CSV/JSON</button>
+
+        <span style="color:var(--border-strong); margin:0 4px;">|</span>
+
+        <label for="profile-select" class="field-label" style="margin:0;">Profile:</label>
+        <select id="profile-select" aria-label="Select mapping profile">
+          <option value="">-- Select YAML profile --</option>
+        </select>
+        <button id="save-profile-btn" class="btn" type="button">Save Profile</button>
+      </div>
+
+      <div class="toolbar-group">
+        <button id="dry-run-btn" class="btn" type="button" disabled>Dry-Run &amp; Reconcile</button>
+        <button id="convert-validate-btn" class="btn btn-primary" type="button" disabled>Generate &amp; Validate ZUGFeRD PDF</button>
+        <a id="download-pdf-link" class="btn btn-emerald hidden" href="#" download>Download ZUGFeRD PDF</a>
+      </div>
+    </section>
+
+    <div class="studio-grid">
+      <!-- LEFT PANE: PDF PAGE 1 / LAST PAGE OCR ZONE PICKER -->
+      <section class="panel" aria-labelledby="pdf-pane-heading">
+        <div class="panel-header">
+          <h2 id="pdf-pane-heading" class="panel-title">PDF Header / Footer OCR Zone Canvas</h2>
+          <div class="toolbar-group">
+            <select id="pdf-page-select" aria-label="PDF page selector">
+              <option value="first">Page 1 (Header / Parties)</option>
+              <option value="last">Last Page (Footer / Totals)</option>
+            </select>
+            <select id="pdf-ocr-mode" aria-label="OCR extraction mode">
+              <option value="auto">Auto (Text + Tesseract)</option>
+              <option value="force_ocr">Force Tesseract OCR</option>
+              <option value="text_only">PDF Text Layer Only</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="picker-target-banner" class="picker-target-banner hidden">
+          <span id="picker-target-text">Drag a box on the PDF to extract missing field...</span>
+          <button id="cancel-picker-btn" class="btn btn-sm" type="button">Cancel</button>
+        </div>
+
+        <div class="pdf-stage-wrap">
+          <div id="pdf-empty-placeholder" class="empty-state">
+            Load a sample invoice pair or upload an old PDF + XML/CSV/JSON export to inspect Page 1 &amp; Last Page and draw OCR zones.
+          </div>
+          <div id="pdf-canvas-container" class="pdf-canvas-container hidden">
+            <img id="pdf-page-img" alt="Rendered invoice PDF page" />
+            <div id="saved-zones-layer"></div>
+            <div id="active-selection-rect" class="selection-rect hidden"></div>
+          </div>
+        </div>
+
+        <!-- LIVE ZONE INSPECTOR -->
+        <div class="zone-inspector">
+          <div class="inspector-grid">
+            <div>
+              <label for="zone-target-field" class="field-label">Bind Extracted Value To EN 16931 Field</label>
+              <select id="zone-target-field" style="width:100%;"></select>
+            </div>
+            <div>
+              <label for="zone-regex-input" class="field-label">Optional Regex Capture (`(?P&lt;value&gt;...)`)</label>
+              <input id="zone-regex-input" class="mono-input" type="text" style="width:100%;" placeholder="Leave blank for entire zone text" />
+              <div class="preset-chips">
+                <button class="chip" type="button" data-regex="">Full Box Text</button>
+                <button class="chip" type="button" data-regex="(?P<value>\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})">Date</button>
+                <button class="chip" type="button" data-regex="(?P<value>-?[\d\.]+,\d{2})">Amount (DE)</button>
+                <button class="chip" type="button" data-regex="(?P<value>[A-Z]{2}\d{2}[A-Z0-9\s]{10,30})">IBAN</button>
+                <button class="chip" type="button" data-regex="(?P<value>[A-Z]{2}\d{8,12})">VAT ID</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <span class="field-label" style="margin:0;">Live Zone Text &amp; Captured Value</span>
+            <span id="zone-method-badge" class="badge badge-neutral">Drag on PDF image above</span>
+          </div>
+          <div id="zone-raw-output" class="extracted-box">(Draw a rectangle on Page 1 or Last Page to test offline extraction)</div>
+
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <div>
+              <span class="field-label" style="display:inline; margin-right:6px;">Captured:</span>
+              <code id="zone-captured-preview" style="font-family:var(--font-mono); font-weight:600; color:var(--brand);">-</code>
+            </div>
+            <div class="toolbar-group">
+              <button id="apply-zone-override-btn" class="btn btn-sm" type="button" disabled>Use Value for This Invoice</button>
+              <button id="save-zone-to-profile-btn" class="btn btn-sm btn-primary" type="button" disabled>Save OCR Zone Rule to Profile</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT PANE: MISSING FIELDS RESOLUTION + MAPPING / RECONCILIATION / SCHEMA / YAML -->
+      <div>
+        <!-- MISSING REQUIRED FIELDS BANNER (RAISED DYNAMICALLY) -->
+        <section id="missing-fields-card" class="missing-alert-card hidden" aria-live="polite">
+          <div class="missing-alert-header">
+            <h2 id="missing-fields-heading" class="missing-alert-title">Missing Required EN 16931 Fields</h2>
+            <span id="missing-count-badge" class="badge badge-warn">0 missing</span>
+          </div>
+          <p style="margin:0 0 10px 0; font-size:0.8rem; color:var(--ink-secondary);">
+            Resolve each missing field below by clicking <strong>Pick OCR Zone</strong> (to drag a rectangle on the PDF) or entering the value manually.
+          </p>
+          <div id="missing-fields-list" class="missing-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="tab-bar" role="tablist">
+            <button class="tab-btn active" type="button" data-tab="tab-preview">Resolved Invoice &amp; Reconciliation</button>
+            <button class="tab-btn" type="button" data-tab="tab-schema">Data Schema Explorer</button>
+            <button class="tab-btn" type="button" data-tab="tab-yaml">YAML Profile Config</button>
+            <button class="tab-btn" type="button" data-tab="tab-validation">CII XML &amp; Mustang Validation</button>
+          </div>
+
+          <!-- TAB 1: PREVIEW & RECONCILIATION -->
+          <div id="tab-preview" class="panel-body tab-pane">
+            <div class="totals-strip">
+              <div class="stat-box">
+                <div class="stat-label">Mapped Lines</div>
+                <div id="stat-lines" class="stat-value">-</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">XML Net Basis</div>
+                <div id="stat-net" class="stat-value">-</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">XML VAT Total</div>
+                <div id="stat-vat" class="stat-value">-</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">XML Grand Total</div>
+                <div id="stat-gross" class="stat-value">-</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-label">PDF Reconciliation</div>
+                <div id="stat-reconcile" class="stat-value">-</div>
+              </div>
+            </div>
+
+            <div id="reconcile-comparisons-wrap" style="margin-bottom:14px;"></div>
+
+            <h3 style="font-size:0.85rem; margin:0 0 8px 0;">Header, Seller, Buyer &amp; Payment Fields (EN 16931)</h3>
+            <div class="data-table-wrap" style="margin-bottom:16px; max-height:290px; overflow-y:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>BT-ID</th>
+                    <th>Field</th>
+                    <th>Resolved Value</th>
+                    <th>Source</th>
+                    <th>Quick Action</th>
+                  </tr>
+                </thead>
+                <tbody id="resolved-fields-tbody">
+                  <tr><td colspan="5" style="text-align:center; color:var(--ink-muted);">Run a Dry-Run to inspect resolved fields</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <h3 style="font-size:0.85rem; margin:0;">Mapped Line Items (`BG-25`)</h3>
+              <span id="lines-summary-meta" class="badge badge-neutral">0 lines</span>
+            </div>
+            <div class="data-table-wrap" style="max-height:300px; overflow-y:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>SKU</th>
+                    <th>Item Name &amp; Description</th>
+                    <th class="num">Qty</th>
+                    <th>Unit</th>
+                    <th class="num">Net Price</th>
+                    <th class="num">Line Net</th>
+                    <th class="num">VAT %</th>
+                  </tr>
+                </thead>
+                <tbody id="resolved-lines-tbody">
+                  <tr><td colspan="8" style="text-align:center; color:var(--ink-muted);">No line items mapped yet</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- TAB 2: DATA SCHEMA EXPLORER -->
+          <div id="tab-schema" class="panel-body tab-pane hidden">
+            <p style="margin-top:0; font-size:0.82rem; color:var(--ink-secondary);">
+              Auto-discovered structure from your uploaded XML/CSV/JSON export. Click any repeating collection to set <code>data_source.lines_path</code>, or bind discovered paths directly to line-item fields.
+            </p>
+            <div id="schema-collections-box" style="margin-bottom:14px;"></div>
+            <div class="data-table-wrap" style="max-height:420px; overflow-y:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Discovered Field Path</th>
+                    <th>Sample Values</th>
+                    <th>Bind To Line / Document Field</th>
+                  </tr>
+                </thead>
+                <tbody id="schema-fields-tbody">
+                  <tr><td colspan="3" style="text-align:center; color:var(--ink-muted);">Load a file to inspect its schema</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- TAB 3: YAML PROFILE EDITOR -->
+          <div id="tab-yaml" class="panel-body tab-pane hidden">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+              <span style="font-size:0.81rem; color:var(--ink-secondary);">Declarative YAML profile (XPaths, CSV columns, OCR bounding boxes, regexes, unit &amp; VAT lookups):</span>
+              <div class="toolbar-group">
+                <input id="save-profile-name-input" class="mono-input" type="text" placeholder="profile_name" />
+                <button id="apply-yaml-btn" class="btn btn-sm btn-primary" type="button">Apply YAML &amp; Dry-Run</button>
+              </div>
+            </div>
+            <textarea id="profile-yaml-textarea" class="yaml-editor" spellcheck="false" aria-label="YAML Mapping Profile Editor"></textarea>
+          </div>
+
+          <!-- TAB 4: CII XML & MUSTANG VALIDATION -->
+          <div id="tab-validation" class="panel-body tab-pane hidden">
+            <div id="mustang-validation-summary" style="margin-bottom:14px;">
+              <span class="badge badge-neutral">Click "Generate &amp; Validate ZUGFeRD PDF" to run veraPDF + EN 16931 Schematron validation</span>
+            </div>
+            <h3 style="font-size:0.85rem; margin:0 0 6px 0;">Generated UN/CEFACT CII XML (<code>factur-x.xml</code>)</h3>
+            <pre id="cii-xml-pre" class="xml-viewer">(Run Dry-Run or Convert to preview generated EN 16931 XML)</pre>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- BATCH RUNNER VIEW -->
+  <main id="batch-view" class="hidden" style="padding:20px 22px;">
+    <section class="panel" style="max-width:1180px; margin:0 auto;">
+      <div class="panel-header">
+        <h2 class="panel-title">Local Folder Batch Conversion &amp; Mustang Validation</h2>
+      </div>
+      <div class="panel-body">
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:12px; margin-bottom:14px;">
+          <div>
+            <label for="batch-input-dir" class="field-label">Input Folder (<code>&lt;name&gt;.pdf</code> + <code>&lt;name&gt;.xml|csv|json</code>)</label>
+            <input id="batch-input-dir" class="mono-input" type="text" style="width:100%;" />
+          </div>
+          <div>
+            <label for="batch-output-dir" class="field-label">Output Folder (ZUGFeRD PDF/A-3b)</label>
+            <input id="batch-output-dir" class="mono-input" type="text" style="width:100%;" />
+          </div>
+          <div style="display:flex; align-items:flex-end; gap:10px;">
+            <label style="display:flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:600; cursor:pointer; padding-bottom:6px;">
+              <input id="batch-validate-checkbox" type="checkbox" checked />
+              Mustang CLI Validation
+            </label>
+            <button id="run-batch-btn" class="btn btn-primary" type="button">Run Batch Conversion</button>
+          </div>
+        </div>
+
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Invoice PDF</th>
+                <th>Data File</th>
+                <th class="num">Lines</th>
+                <th class="num">Gross Total</th>
+                <th>Reconciliation</th>
+                <th>Validation / Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="batch-results-tbody">
+              <tr><td colspan="7" style="text-align:center; color:var(--ink-muted);">Configure folders above and run batch conversion</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- UPLOAD MODAL -->
+  <div id="upload-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+    <div class="modal-card">
+      <h2 id="upload-modal-title" style="margin:0 0 12px 0; font-size:1.05rem;">Upload Legacy PDF + Line-Item Export</h2>
+      <form id="upload-form">
+        <div style="margin-bottom:12px;">
+          <label for="upload-pdf-input" class="field-label">Legacy PDF Invoice (<code>.pdf</code>)</label>
+          <input id="upload-pdf-input" type="file" name="pdf" accept=".pdf,application/pdf" required style="width:100%;" />
+        </div>
+        <div style="margin-bottom:16px;">
+          <label for="upload-data-input" class="field-label">Line-Item Export (<code>.xml</code>, <code>.csv</code>, or <code>.json</code>)</label>
+          <input id="upload-data-input" type="file" name="data" accept=".xml,.csv,.json,.txt" required style="width:100%;" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button id="close-upload-modal-btn" class="btn" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Load Into Studio</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

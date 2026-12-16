@@ -1,0 +1,96 @@
+profile_name: incomplete_demo
+description: "Partial profile that intentionally leaves Delivery Date (BT-72) and IBAN (BT-84) unmapped to demonstrate Missing Field detection + OCR zone picking"
+target_profile: EN16931
+default_country: DE
+default_unit_code: C62
+require_delivery_date: true
+
+data_source:
+  format: xml
+  encoding: utf-8
+  lines_path: /LegacyWarenwirtschaftExport/PositionenListe/Pos
+  skip_row_if:
+    - field: "@PosTyp"
+      equals: SUBTOTAL
+  fold_comment_row:
+    when:
+      field: "@PosTyp"
+      equals: TEXT
+    text_path: Bezeichnung
+    attach_to: next
+    target_field: description
+
+pdf_extraction:
+  ocr_mode: auto
+  ocr_lang: deu+eng
+  zones:
+    header_meta:
+      page: first
+      bbox: [0.52, 0.08, 0.96, 0.28]
+    buyer_window:
+      page: first
+      bbox: [0.05, 0.13, 0.50, 0.26]
+
+fields:
+  header.invoice_number:
+    - source: pdf
+      zone: header_meta
+      regex: "Rechnungsnummer:\\s*(?P<value>[A-Z0-9\\-]+)"
+  header.issue_date:
+    - source: pdf
+      zone: header_meta
+      regex: "Rechnungsdatum:\\s*(?P<value>\\d{2}\\.\\d{2}\\.\\d{4})"
+      transforms: [parse_date]
+  seller.name:
+    - source: static
+      value: "Muster Lieferant GmbH"
+  seller.postal_code:
+    - source: static
+      value: "80331"
+  seller.city:
+    - source: static
+      value: "München"
+  seller.country_code:
+    - source: static
+      value: "DE"
+  seller.vat_id:
+    - source: static
+      value: "DE123456789"
+  buyer.name:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: name
+  buyer.postal_code:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: postal_code
+  buyer.city:
+    - source: pdf_address_block
+      zone: buyer_window
+      address_part: city
+  payment.payment_terms:
+    - source: static
+      value: "14 Tage netto"
+
+line_fields:
+  line_id:
+    path: "@LaufNr"
+  seller_item_id:
+    path: ArtNr
+  name:
+    path: Bezeichnung
+  quantity:
+    path: Menge
+    transforms: [parse_decimal]
+  unit_code:
+    path: ME
+    transforms: [map_unit]
+  net_unit_price:
+    path: EinzelpreisNetto
+    transforms: [parse_decimal]
+  line_net_amount:
+    path: PosNetto
+    transforms: [parse_decimal]
+  vat_rate:
+    path: MwStSatz
+    transforms: [parse_decimal]
