@@ -106,6 +106,13 @@ FIELD_CATALOG: dict[str, FieldMeta] = {
             placeholder="LS-55410",
         ),
         FieldMeta(
+            field_path="header.notes",
+            bt_id="BT-22",
+            label="Invoice Note / Remark (Freitextbemerkung)",
+            suggested_page="first",
+            placeholder="Zusätzliche Bemerkung zur Rechnung",
+        ),
+        FieldMeta(
             field_path="seller.name",
             bt_id="BT-27",
             label="Seller Name",
@@ -119,6 +126,13 @@ FIELD_CATALOG: dict[str, FieldMeta] = {
             label="Seller Street & Number",
             suggested_page="first",
             placeholder="Musterstr. 1",
+        ),
+        FieldMeta(
+            field_path="seller.street2",
+            bt_id="BT-36",
+            label="Seller Address Line 2 (Adresszusatz)",
+            suggested_page="first",
+            placeholder="Gebäude B",
         ),
         FieldMeta(
             field_path="seller.postal_code",
@@ -159,6 +173,13 @@ FIELD_CATALOG: dict[str, FieldMeta] = {
             placeholder="000/000/00000",
         ),
         FieldMeta(
+            field_path="seller.contact_name",
+            bt_id="BT-41",
+            label="Seller Contact Name",
+            suggested_page="first",
+            placeholder="Max Mustermann",
+        ),
+        FieldMeta(
             field_path="seller.contact_email",
             bt_id="BT-43",
             label="Seller Contact Email",
@@ -171,6 +192,13 @@ FIELD_CATALOG: dict[str, FieldMeta] = {
             label="Seller Contact Phone",
             suggested_page="first",
             placeholder="+49 89 0000000",
+        ),
+        FieldMeta(
+            field_path="seller.electronic_address",
+            bt_id="BT-34",
+            label="Seller Electronic Address (EM / Endpoint)",
+            suggested_page="first",
+            placeholder="rechnung@seller.example",
         ),
         FieldMeta(
             field_path="buyer.name",
@@ -186,6 +214,13 @@ FIELD_CATALOG: dict[str, FieldMeta] = {
             label="Buyer Street & Number",
             suggested_page="first",
             placeholder="Beispielweg 10",
+        ),
+        FieldMeta(
+            field_path="buyer.street2",
+            bt_id="BT-51",
+            label="Buyer Address Line 2 (Adresszusatz)",
+            suggested_page="first",
+            placeholder="Abteilung Einkauf",
         ),
         FieldMeta(
             field_path="buyer.postal_code",
@@ -217,6 +252,34 @@ FIELD_CATALOG: dict[str, FieldMeta] = {
             label="Buyer VAT ID (Kunden-USt-IdNr.)",
             suggested_page="first",
             placeholder="DE987654321",
+        ),
+        FieldMeta(
+            field_path="buyer.contact_name",
+            bt_id="BT-56",
+            label="Buyer Contact Name",
+            suggested_page="first",
+            placeholder="Erika Beispiel",
+        ),
+        FieldMeta(
+            field_path="buyer.contact_phone",
+            bt_id="BT-57",
+            label="Buyer Contact Phone",
+            suggested_page="first",
+            placeholder="+49 40 0000000",
+        ),
+        FieldMeta(
+            field_path="buyer.contact_email",
+            bt_id="BT-58",
+            label="Buyer Contact Email",
+            suggested_page="first",
+            placeholder="einkauf@buyer.example",
+        ),
+        FieldMeta(
+            field_path="buyer.electronic_address",
+            bt_id="BT-49",
+            label="Buyer Electronic Address (EM / Endpoint)",
+            suggested_page="first",
+            placeholder="einkauf@buyer.example",
         ),
         FieldMeta(
             field_path="payment.means_code",
@@ -509,6 +572,8 @@ class CanonicalInvoice(BaseModel):
         def _is_empty(val: Any) -> bool:
             if val is None:
                 return True
+            if isinstance(val, list):
+                return not any(str(x).strip() for x in val if x is not None)
             if isinstance(val, str) and not val.strip():
                 return True
             return False

@@ -79,12 +79,21 @@ def _coerce_for_target_field(field_path: str, value: Any, profile: MappingProfil
     return value
 
 
-def _set_nested_field(invoice: CanonicalInvoice, field_path: str, value: Any) -> None:
+def _set_nested_field(
+    invoice: CanonicalInvoice, field_path: str, value: Any, *, overwrite: bool = False
+) -> None:
     if field_path == "header.notes":
         if isinstance(value, list):
-            invoice.header.notes.extend(str(x) for x in value if x)
-        elif value:
-            invoice.header.notes.append(str(value))
+            items = [str(x).strip() for x in value if x and str(x).strip()]
+            if overwrite:
+                invoice.header.notes = items
+            else:
+                invoice.header.notes.extend(items)
+        elif value and str(value).strip():
+            if overwrite:
+                invoice.header.notes = [str(value).strip()]
+            else:
+                invoice.header.notes.append(str(value).strip())
         return
     parts = field_path.split(".")
     if len(parts) != 2:
@@ -94,6 +103,93 @@ def _set_nested_field(invoice: CanonicalInvoice, field_path: str, value: Any) ->
     if section is None or not hasattr(section, attr_name):
         raise ValueError(f"Unknown canonical field path: {field_path!r}")
     setattr(section, attr_name, value)
+
+
+def _unescape_sep(sep: str | None, fallback: str = " ") -> str:
+    raw = fallback if sep is None else sep
+    return raw.replace("\\n", "\n").replace("\\t", "\t")
+
+
+def _resolve_multi_paths(
+    getter,
+    path_spec: str | list[str],
+    combine_mode: str = "choice",
+    delimiter: str = " ",
+) -> str | None:
+    paths = [path_spec] if isinstance(path_spec, str) else [p for p in path_spec if p]
+    values: list[str] = []
+    for p in paths:
+        v = getter(p)
+        if v is not None and str(v).strip() != "":
+            values.append(str(v).strip())
+            if combine_mode != "join":
+                return values[0]
+    if not values:
+        return None
+    sep = _unescape_sep(delimiter, " ")
+    return sep.join(values)
+
+
+def _resolve_document_data_rule(
+    data_doc: BaseDataDocument,
+    lines_path: str,
+    rule: FieldRule,
+    rows: list[RowAccessor] | None = None,
+) -> str | None:
+    if not rule.path:
+        return None
+
+    row_list = rows if rows is not None else data_doc.iter_rows(lines_path)
+
+    if rule.row_mode in ("unique_join", "all_join"):
+        collected: list[str] = []
+        seen: set[str] = set()
+        for row in row_list:
+            rv = _resolve_multi_paths(
+                row.get,
+                rule.path,
+                combine_mode=rule.combine_mode,
+                delimiter=rule.delimiter,
+            )
+            if rv is not None and str(rv).strip() != "":
+                cleaned = str(rv).strip()
+                if rule.row_mode == "unique_join":
+                    if cleaned not in seen:
+                        seen.add(cleaned)
+                        collected.append(cleaned)
+                else:
+                    collected.append(cleaned)
+        if collected:
+            return _unescape_sep(rule.row_delimiter, ", ").join(collected)
+        return _resolve_multi_paths(
+            data_doc.query_scalar,
+            rule.path,
+            combine_mode=rule.combine_mode,
+            delimiter=rule.delimiter,
+        )
+
+    # row_mode == "first": when combining multiple fields (especially line/row cols), evaluate row-by-row first
+    if isinstance(rule.path, list) and len(rule.path) > 1 and row_list:
+        for row in row_list:
+            rv = _resolve_multi_paths(
+                lambda p, r=row: (
+                    v
+                    if (v := r.get(p)) is not None and str(v).strip() != ""
+                    else data_doc.query_scalar(p)
+                ),
+                rule.path,
+                combine_mode=rule.combine_mode,
+                delimiter=rule.delimiter,
+            )
+            if rv is not None and str(rv).strip() != "":
+                return rv
+
+    return _resolve_multi_paths(
+        data_doc.query_scalar,
+        rule.path,
+        combine_mode=rule.combine_mode,
+        delimiter=rule.delimiter,
+    )
 
 
 def map_invoice(
@@ -146,6 +242,8 @@ def map_invoice(
             txt, method = zone_cache[cache_key]
             return txt, method, f"page={page_spec} bbox={rule.bbox}"
 
+    rows = data_doc.iter_rows(profile.data_source.lines_path)
+
     # 1. Resolve header, seller, buyer, payment, extracted_totals fields
     for field_path, rule_list in profile.fields.items():
         for rule in rule_list:
@@ -159,9 +257,14 @@ def map_invoice(
                 detail = "profile static value"
             elif rule.source == "data":
                 if rule.path:
-                    raw_val = data_doc.query_scalar(rule.path)
+                    raw_val = _resolve_document_data_rule(
+                        data_doc,
+                        profile.data_source.lines_path,
+                        rule,
+                        rows=rows,
+                    )
                     src_type = "data"
-                    detail = f"{data_doc.format_name}:{rule.path}"
+                    detail = f"{data_doc.format_name}:{rule.path} ({rule.combine_mode}/{rule.row_mode})"
             elif rule.source == "pdf":
                 z_txt, method, z_detail = _read_zone(rule)
                 raw_val = apply_regex_capture(z_txt, rule.regex)
@@ -214,7 +317,7 @@ def map_invoice(
             continue
         coerced = _coerce_for_target_field(field_path, raw_override, profile)
         if coerced is not None:
-            _set_nested_field(invoice, field_path, coerced)
+            _set_nested_field(invoice, field_path, coerced, overwrite=True)
             invoice.provenance[field_path] = FieldProvenance(
                 field_path=field_path,
                 source_type="manual",
@@ -223,7 +326,6 @@ def map_invoice(
             )
 
     # 3. Map line items from structured export
-    rows = data_doc.iter_rows(profile.data_source.lines_path)
     skipped_rows = 0
     folded_comment_rows = 0
     pending_next_comments: list[str] = []
@@ -234,14 +336,12 @@ def map_invoice(
             return None
         val: Any = None
         if lrule.path:
-            if isinstance(lrule.path, list):
-                for candidate_p in lrule.path:
-                    v = row.get(candidate_p)
-                    if v is not None and str(v).strip() != "":
-                        val = v
-                        break
-            else:
-                val = row.get(lrule.path)
+            val = _resolve_multi_paths(
+                row.get,
+                lrule.path,
+                combine_mode=lrule.combine_mode,
+                delimiter=lrule.delimiter,
+            )
         elif lrule.template:
             val = render_template(lrule.template, flat_ctx)
         elif lrule.static is not None:
@@ -265,15 +365,27 @@ def map_invoice(
     for row_num, row in enumerate(rows, start=1):
         # Check comment-folding rule first so comment rows aren't discarded if configured to fold
         if fold_rule is not None and _matches_condition(row, fold_rule.when):
-            comment_txt = (row.get(fold_rule.text_path) or "").strip()
+            comment_txt = (
+                _resolve_multi_paths(
+                    row.get,
+                    fold_rule.text_path,
+                    combine_mode=fold_rule.combine_mode,
+                    delimiter=fold_rule.column_delimiter,
+                )
+                or ""
+            ).strip()
             if comment_txt:
                 folded_comment_rows += 1
                 if fold_rule.attach_to == "previous" and invoice.lines:
                     prev = invoice.lines[-1]
-                    if fold_rule.target_field == "line_note":
-                        prev.line_note = f"{prev.line_note}\n{comment_txt}".strip() if prev.line_note else comment_txt
+                    sep = _unescape_sep(fold_rule.delimiter, "\n")
+                    cur = str(getattr(prev, fold_rule.target_field) or "").strip()
+                    if fold_rule.fold_mode == "choice":
+                        if not cur:
+                            setattr(prev, fold_rule.target_field, comment_txt)
                     else:
-                        prev.description = f"{prev.description}\n{comment_txt}".strip() if prev.description else comment_txt
+                        updated = f"{cur}{sep}{comment_txt}" if cur else comment_txt
+                        setattr(prev, fold_rule.target_field, updated)
                 else:
                     pending_next_comments.append(comment_txt)
             else:
@@ -290,7 +402,28 @@ def map_invoice(
         raw_qty = _eval_line_rule(row, flat_ctx, lf.get("quantity"))
         raw_price = _eval_line_rule(row, flat_ctx, lf.get("net_unit_price"))
 
-        if raw_name is None or raw_qty is None or raw_price is None:
+        if raw_qty is None or raw_price is None:
+            warnings.append(
+                f"Row {row_num}: skipped incomplete line item (name={raw_name!r}, qty={raw_qty!r}, price={raw_price!r})"
+            )
+            skipped_rows += 1
+            continue
+
+        if pending_next_comments and fold_rule and fold_rule.target_field == "name":
+            between_sep = _unescape_sep(fold_rule.delimiter, " | ")
+            attach_sep = _unescape_sep(fold_rule.delimiter, " — ")
+            cur_name = str(raw_name).strip() if raw_name is not None else ""
+            if fold_rule.fold_mode == "choice":
+                prefix = pending_next_comments[0]
+                pending_next_comments.clear()
+                if not cur_name:
+                    raw_name = prefix
+            else:
+                prefix = between_sep.join(pending_next_comments)
+                pending_next_comments.clear()
+                raw_name = f"{prefix}{attach_sep}{cur_name}" if cur_name else prefix
+
+        if raw_name is None or (isinstance(raw_name, str) and not str(raw_name).strip()):
             warnings.append(
                 f"Row {row_num}: skipped incomplete line item (name={raw_name!r}, qty={raw_qty!r}, price={raw_price!r})"
             )
@@ -341,12 +474,27 @@ def map_invoice(
         line_note = _eval_line_rule(row, flat_ctx, lf.get("line_note"))
 
         if pending_next_comments:
-            prefix = " | ".join(pending_next_comments)
-            pending_next_comments.clear()
-            if fold_rule and fold_rule.target_field == "line_note":
-                line_note = f"{prefix} | {line_note}".strip(" |") if line_note else prefix
+            between_sep = _unescape_sep(fold_rule.delimiter if fold_rule else None, " | ")
+            default_attach = " | " if (fold_rule and fold_rule.target_field == "line_note") else " — "
+            attach_sep = _unescape_sep(fold_rule.delimiter if fold_rule else None, default_attach)
+            if fold_rule and fold_rule.fold_mode == "choice":
+                prefix = pending_next_comments[0]
+                pending_next_comments.clear()
+                if fold_rule.target_field == "line_note":
+                    if not (line_note and str(line_note).strip()):
+                        line_note = prefix
+                else:
+                    if not (desc and str(desc).strip()):
+                        desc = prefix
             else:
-                desc = f"{prefix} — {desc}".strip(" —") if desc else prefix
+                prefix = between_sep.join(pending_next_comments)
+                pending_next_comments.clear()
+                if fold_rule and fold_rule.target_field == "line_note":
+                    cur_note = str(line_note).strip() if line_note is not None else ""
+                    line_note = f"{prefix}{attach_sep}{cur_note}" if cur_note else prefix
+                else:
+                    cur_desc = str(desc).strip() if desc is not None else ""
+                    desc = f"{prefix}{attach_sep}{cur_desc}" if cur_desc else prefix
 
         item = InvoiceLineItem(
             line_id=line_id,

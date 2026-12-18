@@ -18,9 +18,13 @@ class RowCondition(BaseModel):
 
 class CommentFoldRule(BaseModel):
     when: RowCondition
-    text_path: str
+    text_path: str | list[str]
+    combine_mode: Literal["choice", "join"] = "join"
+    column_delimiter: str = " - "
+    fold_mode: Literal["join", "choice"] = "join"
+    delimiter: str | None = None
     attach_to: Literal["next", "previous"] = "next"
-    target_field: Literal["description", "line_note"] = "description"
+    target_field: Literal["name", "description", "line_note"] = "description"
 
 
 class DataSourceConfig(BaseModel):
@@ -49,7 +53,11 @@ class PdfExtractionConfig(BaseModel):
 class FieldRule(BaseModel):
     source: Literal["static", "data", "pdf", "pdf_address_block"]
     value: Any = None
-    path: str | None = None
+    path: str | list[str] | None = None
+    combine_mode: Literal["choice", "join"] = "choice"
+    delimiter: str = " "
+    row_mode: Literal["first", "unique_join", "all_join"] = "first"
+    row_delimiter: str = ", "
     zone: str | None = None
     page: Literal["first", "last"] | int | None = None
     bbox: tuple[float, float, float, float] | None = None
@@ -60,6 +68,8 @@ class FieldRule(BaseModel):
 
 class LineFieldRule(BaseModel):
     path: str | list[str] | None = None
+    combine_mode: Literal["choice", "join"] = "choice"
+    delimiter: str = " "
     static: Any = None
     template: str | None = None
     transforms: list[str] = Field(default_factory=list)

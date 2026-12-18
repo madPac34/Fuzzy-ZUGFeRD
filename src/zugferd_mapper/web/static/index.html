@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=2" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
 </head>
 <body>
   <header class="topbar">
@@ -219,23 +219,130 @@
             </div>
           </div>
 
-          <!-- TAB 2: DATA SCHEMA EXPLORER -->
+          <!-- TAB 2: DATA SCHEMA EXPLORER & MULTI-FIELD MAPPER -->
           <div id="tab-schema" class="panel-body tab-pane hidden">
-            <p style="margin-top:0; font-size:0.82rem; color:var(--ink-secondary);">
-              Auto-discovered structure from your uploaded XML/CSV/JSON export. Click any repeating collection to set <code>data_source.lines_path</code>, or bind discovered paths directly to line-item fields.
-            </p>
-            <div id="schema-collections-box" style="margin-bottom:14px;"></div>
-            <div class="data-table-wrap" style="max-height:420px; overflow-y:auto;">
+            <div id="schema-collections-box" style="margin-bottom:12px;"></div>
+
+            <div class="composer-section-card">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                <div>
+                  <h3 style="font-size:0.86rem; margin:0;">1. BT-XXX Multi-Column Mapping Composer (Join with Delimiter or Fallback Choice)</h3>
+                  <div style="font-size:0.76rem; color:var(--ink-secondary);">
+                    Bind one or multiple XML columns to any single <code>BT-XXX</code> entry (Line or Document). When 2+ columns are bound, choose <strong>Join with delimiter</strong> (concatenates non-empty columns) or <strong>Choice (1st non-empty)</strong>.
+                  </div>
+                </div>
+                <div class="toolbar-group">
+                  <label for="default-unit-select" class="field-label" style="margin:0;">Default Unit:</label>
+                  <select id="default-unit-select" class="btn-sm" aria-label="Default UNECE unit code when XML has no unit column">
+                    <option value="H87">H87 (Piece / Stück)</option>
+                    <option value="C62">C62 (Unit / Einheit)</option>
+                    <option value="HUR">HUR (Hour / Stunde)</option>
+                    <option value="KGM">KGM (Kilogram)</option>
+                    <option value="MTR">MTR (Meter)</option>
+                    <option value="LS">LS (Lump Sum / Pauschal)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="data-table-wrap" style="background:var(--bg-surface);">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width:190px;">Target ZUGFeRD Field</th>
+                      <th>Bound XML Columns (Ordered) &amp; Add Column</th>
+                      <th style="width:250px;">Combine Mode &amp; Delimiter</th>
+                      <th style="width:170px;">Sample Preview</th>
+                    </tr>
+                  </thead>
+                  <tbody id="field-composer-tbody">
+                    <tr><td colspan="4" style="text-align:center; color:var(--ink-muted);">Upload or select a sample XML/CSV/JSON export to configure field bindings</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div style="display:flex; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
+                <span class="field-label" style="margin:0;">Also bind XML column to Document Header BT:</span>
+                <select id="add-doc-binding-target" aria-label="Target document header field"></select>
+                <select id="add-doc-binding-source" aria-label="Source XML field for document header"></select>
+                <button id="add-doc-binding-btn" class="btn btn-sm" type="button">+ Add Document Binding</button>
+              </div>
+            </div>
+
+            <div class="composer-section-card">
+              <h3 style="font-size:0.85rem; margin:0 0 4px 0;">2. Combine Different XML Lines / Text-Only Rows</h3>
+              <div style="font-size:0.75rem; color:var(--ink-secondary); margin-bottom:8px;">
+                If your XML contains group-header or continuation text rows without a quantity, fold their text into the next or previous billable line item using Join or Choice.
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span style="font-size:0.8rem;">When</span>
+                <select id="fold-cond-field" aria-label="Empty condition column"></select>
+                <span style="font-size:0.8rem;">is empty, take text from</span>
+                <select id="fold-text-field" aria-label="Text column to fold"></select>
+                <span style="font-size:0.8rem;">and attach to</span>
+                <select id="fold-attach-dir" aria-label="Attach to next or previous line">
+                  <option value="next">Next billable item</option>
+                  <option value="previous">Previous billable item</option>
+                </select>
+                <select id="fold-target-field" aria-label="Target field for folded row text">
+                  <option value="name">Item Name (BT-153)</option>
+                  <option value="description" selected>Description (BT-154)</option>
+                  <option value="line_note">Line Note (BT-127)</option>
+                </select>
+                <select id="fold-mode-select" aria-label="Row-fold combine mode">
+                  <option value="join">Join with delimiter</option>
+                  <option value="choice">Choice (only if target empty)</option>
+                </select>
+                <input id="fold-delimiter-input" class="delimiter-input" type="text" placeholder="\n or  | " title="Optional row-fold delimiter (leave empty for default)" />
+                <button id="apply-fold-rule-btn" class="btn btn-sm btn-primary" type="button">Apply Row-Fold Rule</button>
+                <button id="clear-fold-rule-btn" class="btn btn-sm" type="button">Disable</button>
+              </div>
+            </div>
+
+            <h3 style="font-size:0.85rem; margin:0 0 6px 0;">3. All Discovered XML / Data Columns — Multi-Select to Single BT-XXX</h3>
+            <div id="multi-col-assign-bar" class="multi-col-bar">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                <div id="selected-cols-preview" class="composer-chips">
+                  <span style="color:var(--ink-muted); font-size:0.76rem;">Check 1 or more columns below to combine them into a single BT-XXX entry</span>
+                </div>
+                <button id="bulk-clear-sel-btn" class="btn btn-sm" type="button">Clear</button>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <label for="bulk-bt-target" class="field-label" style="margin:0;">Target BT-XXX:</label>
+                <select id="bulk-bt-target" aria-label="Target BT-XXX field for selected columns"></select>
+                <select id="bulk-combine-mode" aria-label="Combine mode for selected columns">
+                  <option value="join" selected>Join with delimiter</option>
+                  <option value="choice">Choice (1st non-empty)</option>
+                </select>
+                <select id="bulk-delimiter-preset" aria-label="Delimiter preset for bulk selection" style="padding:4px 6px; font-size:0.75rem;">
+                  <option value=" ">Space (" ")</option>
+                  <option value=" | " selected>Pipe (" | ")</option>
+                  <option value=" - ">Dash (" - ")</option>
+                  <option value=", ">Comma (", ")</option>
+                  <option value=" / ">Slash (" / ")</option>
+                  <option value=".">Dot (".")</option>
+                  <option value=": ">Colon (": ")</option>
+                  <option value="\n">Newline ("\n")</option>
+                  <option value="__custom__">Custom...</option>
+                </select>
+                <input id="bulk-delimiter-custom" class="delimiter-input" type="text" value=" | " aria-label="Custom delimiter for bulk column assignment" />
+                <button id="bulk-append-bt-btn" class="btn btn-sm" type="button" disabled>+ Add Selected to BT-XXX</button>
+                <button id="bulk-replace-bt-btn" class="btn btn-sm btn-primary" type="button" disabled>Set / Replace BT-XXX</button>
+              </div>
+            </div>
+
+            <div class="data-table-wrap" style="max-height:340px; overflow-y:auto;">
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Discovered Field Path</th>
+                    <th style="width:64px;">Select</th>
+                    <th>Discovered Column Path</th>
                     <th>Sample Values</th>
-                    <th>Bind To Line / Document Field</th>
+                    <th>Currently Bound To</th>
+                    <th>Quick Add (<code>+</code>)</th>
                   </tr>
                 </thead>
                 <tbody id="schema-fields-tbody">
-                  <tr><td colspan="3" style="text-align:center; color:var(--ink-muted);">Load a file to inspect its schema</td></tr>
+                  <tr><td colspan="5" style="text-align:center; color:var(--ink-muted);">Load a file to inspect its schema</td></tr>
                 </tbody>
               </table>
             </div>
@@ -335,6 +442,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

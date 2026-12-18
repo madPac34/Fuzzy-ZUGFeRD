@@ -9,6 +9,7 @@
     manualOverrides: {},
     parsedProfile: null,
     lastResult: null,
+    selectedXmlColumns: [],
   };
 
   const el = (id) => document.getElementById(id);
@@ -102,6 +103,82 @@
     ].join("\n");
   }
 
+  const LINE_COMPOSER_TARGETS = [
+    { key: "line_id", bt: "BT-126", label: "Line ID / Pos", numeric: false, defaultJoin: false },
+    { key: "seller_item_id", bt: "BT-155", label: "Seller SKU / Art-Nr.", numeric: false, defaultJoin: false },
+    { key: "buyer_item_id", bt: "BT-156", label: "Buyer Item ID", numeric: false, defaultJoin: false },
+    { key: "gtin", bt: "BT-157", label: "Global Item ID (GTIN)", numeric: false, defaultJoin: false },
+    { key: "name", bt: "BT-153", label: "Item Name", numeric: false, defaultJoin: true },
+    { key: "description", bt: "BT-154", label: "Description", numeric: false, defaultJoin: true },
+    { key: "line_note", bt: "BT-127", label: "Line Note", numeric: false, defaultJoin: true },
+    { key: "quantity", bt: "BT-129", label: "Quantity", numeric: true, transforms: ["parse_decimal"] },
+    { key: "unit_code", bt: "BT-130", label: "Unit Code", numeric: false, transforms: ["map_unit"] },
+    { key: "net_unit_price", bt: "BT-146", label: "Net Unit Price", numeric: true, transforms: ["parse_decimal"] },
+    { key: "price_base_quantity", bt: "BT-149", label: "Price Base Quantity", numeric: true, transforms: ["parse_decimal"] },
+    { key: "line_discount_amount", bt: "BT-136", label: "Line Discount", numeric: true, transforms: ["parse_decimal"] },
+    { key: "line_net_amount", bt: "BT-131", label: "Line Net Total", numeric: true, transforms: ["parse_decimal"] },
+    { key: "vat_category", bt: "BT-151", label: "VAT Category Code", numeric: false, defaultJoin: false },
+    { key: "vat_rate", bt: "BT-152", label: "VAT Rate %", numeric: true, transforms: ["normalize_vat_percent"] },
+  ];
+
+  async function syncParsedProfileFromTextarea() {
+    let yamlText = el("profile-yaml-textarea").value;
+    if (!yamlText || !yamlText.trim()) {
+      yamlText = defaultStarterYaml();
+      el("profile-yaml-textarea").value = yamlText;
+    }
+    const res = await apiJson("/api/profile/parse", {
+      method: "POST",
+      body: JSON.stringify({ profile_yaml: yamlText }),
+    });
+    state.parsedProfile = res.parsed;
+    return res.parsed;
+  }
+
+  function ensureDataCollectionSynced(base) {
+    const info = state.session?.data_inspection;
+    if (!info) return;
+    base.data_source = base.data_source || {};
+    base.data_source.format = info.detected_format || base.data_source.format || "auto";
+    const cols = info.collections || [];
+    if (cols.length > 0) {
+      const knownPaths = cols.map((c) => c.lines_path);
+      if (!base.data_source.lines_path || !knownPaths.includes(base.data_source.lines_path)) {
+        base.data_source.lines_path = cols[0].lines_path;
+      }
+    }
+  }
+
+  async function mutateProfile(mutatorFn, toastMessage, autoSyncCollection = false) {
+    try {
+      const currentName = (el("save-profile-name-input").value || "custom_profile").trim();
+      const base = await syncParsedProfileFromTextarea();
+      if (autoSyncCollection) {
+        ensureDataCollectionSynced(base);
+      }
+      mutatorFn(base);
+      if (currentName) {
+        base.profile_name = currentName;
+      }
+      const formatted = await apiJson("/api/profile/format", {
+        method: "POST",
+        body: JSON.stringify({ profile: base }),
+      });
+      el("profile-yaml-textarea").value = formatted.yaml;
+      state.parsedProfile = formatted.parsed;
+      renderSavedZoneOverlays();
+      if (state.session?.data_inspection) {
+        renderSchemaExplorer(state.session.data_inspection);
+      }
+      if (toastMessage) showToast(toastMessage);
+      if (state.session) {
+        await executeDryRun();
+      }
+    } catch (err) {
+      showToast(`Profile update failed: ${err.message}`);
+    }
+  }
+
   async function loadProfileByName(name) {
     if (!name) return;
     const data = await apiJson(`/api/profiles/${encodeURIComponent(name)}`);
@@ -109,12 +186,16 @@
     el("save-profile-name-input").value = data.name;
     state.parsedProfile = data.parsed;
     renderSavedZoneOverlays();
+    if (state.session?.data_inspection) {
+      renderSchemaExplorer(state.session.data_inspection);
+    }
   }
 
   async function activateSession(ws) {
     state.session = ws;
     state.manualOverrides = {};
     state.lastBbox = null;
+    state.selectedXmlColumns = [];
     el("active-doc-indicator").textContent = `${ws.pdf_name} (${ws.total_pages}p) + ${ws.data_name}`;
     el("active-doc-indicator").className = "badge badge-pass";
     el("dry-run-btn").disabled = false;
@@ -124,6 +205,18 @@
     if (ws.suggested_profile) {
       el("profile-select").value = ws.suggested_profile;
       await loadProfileByName(ws.suggested_profile);
+    } else {
+      try {
+        await syncParsedProfileFromTextarea();
+      } catch (_) {}
+      // If user uploaded an unknown XML/CSV/JSON whose collection doesn't match the currently loaded profile, auto-sync lines_path & format
+      if (state.parsedProfile && ws.data_inspection) {
+        const curLp = state.parsedProfile.data_source?.lines_path;
+        const availCols = (ws.data_inspection.collections || []).map((c) => c.lines_path);
+        if (availCols.length > 0 && !availCols.includes(curLp)) {
+          await mutateProfile((base) => ensureDataCollectionSynced(base), null, true);
+        }
+      }
     }
 
     refreshPdfPageImage();
@@ -444,7 +537,8 @@
     tbody.innerHTML = state.catalogFields
       .map((meta) => {
         const [sec, key] = meta.field_path.split(".");
-        const val = inv[sec] ? inv[sec][key] : null;
+        const rawVal = inv[sec] ? inv[sec][key] : null;
+        const val = Array.isArray(rawVal) ? rawVal.filter(Boolean).join(" | ") : rawVal;
         const pInfo = prov[meta.field_path];
         const hasVal = val !== null && val !== undefined && String(val).trim() !== "";
         const srcBadge = pInfo
@@ -458,6 +552,7 @@
             <td>${srcBadge}</td>
             <td>
               <button class="btn btn-sm" type="button" onclick="startZonePickerForField('${escapeHtml(meta.field_path)}', '${escapeHtml(meta.suggested_page)}')">Pick OCR</button>
+              <button class="btn btn-sm" type="button" onclick="jumpToXmlBinderForField('${escapeHtml(meta.field_path)}')">Bind XML</button>
               <button class="btn btn-sm" type="button" onclick="promptManualField('${escapeHtml(meta.field_path)}', '${escapeHtml(val ?? "")}')">Edit</button>
             </td>
           </tr>`;
@@ -480,6 +575,7 @@
             <td>
               <strong>${escapeHtml(ln.name)}</strong>
               ${ln.description ? `<div style="font-size:0.74rem; color:var(--ink-secondary);">${escapeHtml(ln.description)}</div>` : ""}
+              ${ln.line_note ? `<div style="font-size:0.72rem; color:var(--ink-muted);">Note: ${escapeHtml(ln.line_note)}</div>` : ""}
             </td>
             <td class="num">${escapeHtml(ln.quantity)}</td>
             <td><code>${escapeHtml(ln.unit_code)}</code></td>
@@ -513,6 +609,19 @@
     }
   }
 
+  window.jumpToXmlBinderForField = function (fieldPath) {
+    activateTab("tab-schema");
+    const docSpec = `doc:${fieldPath}`;
+    const bulkSel = el("bulk-bt-target");
+    if (bulkSel) bulkSel.value = docSpec;
+    const docSel = el("add-doc-binding-target");
+    if (docSel) docSel.value = docSpec;
+    const bar = el("multi-col-assign-bar");
+    if (bar) bar.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const meta = state.catalogFields.find((f) => f.field_path === fieldPath);
+    showToast(`Select XML columns below for ${meta ? meta.bt_id + " · " + meta.label : fieldPath}`);
+  };
+
   window.applyInlineManual = async function (fieldPath, pinToProfile) {
     const input = document.querySelector(`.manual-missing-input[data-field="${CSS.escape(fieldPath)}"]`);
     const val = input ? input.value.trim() : "";
@@ -544,166 +653,865 @@
   };
 
   async function appendRuleToYamlProfile(fieldPath, ruleObj, zoneName, zoneCfg) {
-    // Round-trip through backend profile parser via temporary save/dry-run structure
-    // Parse existing YAML cleanly on client by asking backend or manipulating structured sections
-    const currentName = (el("save-profile-name-input").value || "custom_profile").trim();
-    const yamlText = el("profile-yaml-textarea").value;
-    // Save via PUT /api/profiles/_working_draft or patch via helper endpoint:
-    // Let's patch YAML cleanly by appending or updating via PUT /api/profiles/{currentName}
-    // Better yet: keep state.parsedProfile synchronized!
-    let base = state.parsedProfile;
-    if (!base) {
-      const saved = await apiJson(`/api/profiles/_draft`, {
-        method: "PUT",
-        body: JSON.stringify({ profile_yaml: yamlText }),
-      });
-      const loaded = await apiJson(`/api/profiles/_draft`);
-      base = loaded.parsed;
-    } else {
-      // Sync any manual edits in textarea first
-      const saved = await apiJson(`/api/profiles/_draft`, {
-        method: "PUT",
-        body: JSON.stringify({ profile_yaml: yamlText }),
-      });
-      const loaded = await apiJson(`/api/profiles/_draft`);
-      base = loaded.parsed;
-    }
-
-    if (zoneName && zoneCfg) {
-      base.pdf_extraction = base.pdf_extraction || { ocr_mode: "auto", ocr_lang: "deu+eng", zones: {} };
-      base.pdf_extraction.zones = base.pdf_extraction.zones || {};
-      base.pdf_extraction.zones[zoneName] = zoneCfg;
-    }
-
-    base.fields = base.fields || {};
-    if (ruleObj.source === "static") {
-      base.fields[fieldPath] = [ruleObj];
-    } else {
-      base.fields[fieldPath] = [ruleObj, ...(base.fields[fieldPath] || [])];
-    }
-
-    const updated = await apiJson(`/api/profiles/_draft`, {
-      method: "PUT",
-      body: JSON.stringify({ profile_yaml: JSON.stringify(base) }),
-    });
-    base.profile_name = currentName;
-    el("profile-yaml-textarea").value = updated.yaml.replace("profile_name: _draft", `profile_name: ${currentName}`);
-    state.parsedProfile = base;
-    renderSavedZoneOverlays();
-  }
-
-  function renderSchemaExplorer(info) {
-    const colBox = el("schema-collections-box");
-    const tbody = el("schema-fields-tbody");
-    if (!info) return;
-
-    const cols = info.collections || [];
-    colBox.innerHTML = cols
-      .map(
-        (c) => `
-        <div style="display:flex; align-items:center; justify-content:space-between; background:var(--bg-subtle); border:1px solid var(--border-subtle); padding:8px 12px; border-radius:6px; margin-bottom:6px;">
-          <div>
-            <strong>Collection:</strong> <code>${escapeHtml(c.lines_path)}</code>
-            <span class="badge badge-pass" style="margin-left:8px;">${c.count} rows</span>
-          </div>
-          <button class="btn btn-sm" type="button" onclick="setProfileLinesPath('${escapeHtml(c.lines_path)}')">Use as lines_path</button>
-        </div>`
-      )
-      .join("");
-
-    const allFields = [];
-    for (const f of info.top_level_fields || []) {
-      allFields.push({ scope: "DOC", ...f });
-    }
-    if (cols.length > 0) {
-      for (const f of cols[0].fields || []) {
-        allFields.push({ scope: "LINE", ...f });
+    await mutateProfile((base) => {
+      if (zoneName && zoneCfg) {
+        base.pdf_extraction = base.pdf_extraction || { ocr_mode: "auto", ocr_lang: "deu+eng", zones: {} };
+        base.pdf_extraction.zones = base.pdf_extraction.zones || {};
+        base.pdf_extraction.zones[zoneName] = zoneCfg;
       }
-    }
-
-    const lineTargets = [
-      ["", "-- Bind to field --"],
-      ["line:name", "Line: Item Name (BT-153)"],
-      ["line:seller_item_id", "Line: Seller SKU (BT-155)"],
-      ["line:description", "Line: Description (BT-154)"],
-      ["line:quantity", "Line: Quantity (BT-129)"],
-      ["line:unit_code", "Line: Unit Code (BT-130)"],
-      ["line:net_unit_price", "Line: Net Unit Price (BT-146)"],
-      ["line:line_net_amount", "Line: Line Net Total (BT-131)"],
-      ["line:vat_rate", "Line: VAT Rate % (BT-152)"],
-      ...state.catalogFields.map((cf) => [`doc:${cf.field_path}`, `Doc: ${cf.bt_id} ${cf.label}`]),
-    ];
-
-    tbody.innerHTML = allFields
-      .map(
-        (f, i) => `
-        <tr>
-          <td><span class="badge badge-neutral" style="margin-right:6px;">${f.scope}</span><code>${escapeHtml(f.path)}</code></td>
-          <td style="font-family:var(--font-mono); font-size:0.75rem; color:var(--ink-secondary);">${escapeHtml((f.sample_values || []).join(" | "))}</td>
-          <td>
-            <select onchange="bindDiscoveredPath('${escapeHtml(f.path)}', this.value); this.value='';">
-              ${lineTargets.map(([val, lbl]) => `<option value="${escapeHtml(val)}">${escapeHtml(lbl)}</option>`).join("")}
-            </select>
-          </td>
-        </tr>`
-      )
-      .join("");
+      base.fields = base.fields || {};
+      if (ruleObj.source === "static") {
+        base.fields[fieldPath] = [ruleObj];
+      } else {
+        base.fields[fieldPath] = [ruleObj, ...(base.fields[fieldPath] || [])];
+      }
+    }, null, false);
   }
 
-  window.setProfileLinesPath = async function (linesPath) {
-    const saved = await apiJson(`/api/profiles/_draft`, {
-      method: "PUT",
-      body: JSON.stringify({ profile_yaml: el("profile-yaml-textarea").value }),
-    });
-    const loaded = await apiJson(`/api/profiles/_draft`);
-    const base = loaded.parsed;
-    base.data_source = base.data_source || {};
-    base.data_source.lines_path = linesPath;
-    const updated = await apiJson(`/api/profiles/_draft`, {
-      method: "PUT",
-      body: JSON.stringify({ profile_yaml: JSON.stringify(base) }),
-    });
-    el("profile-yaml-textarea").value = updated.yaml;
-    state.parsedProfile = base;
-    showToast(`Set data_source.lines_path = ${linesPath}`);
-    await executeDryRun();
-  };
+  function normalizePathsArray(pathVal) {
+    if (!pathVal) return [];
+    if (Array.isArray(pathVal)) return pathVal.filter((x) => x && String(x).trim() !== "");
+    return String(pathVal).trim() ? [String(pathVal).trim()] : [];
+  }
 
-  window.bindDiscoveredPath = async function (srcPath, targetSpec) {
-    if (!targetSpec) return;
-    const loaded = await apiJson(`/api/profiles/_draft`, {
-      method: "PUT",
-      body: JSON.stringify({ profile_yaml: el("profile-yaml-textarea").value }),
-    });
-    const full = await apiJson(`/api/profiles/_draft`);
-    const base = full.parsed;
+  function extractTokensFromTemplate(tpl) {
+    const out = [];
+    const re = /\{([^{}]+)\}/g;
+    let m;
+    while ((m = re.exec(tpl || "")) !== null) {
+      const k = m[1].trim();
+      if (k && !out.includes(k)) out.push(k);
+    }
+    return out;
+  }
+
+  function defaultTransformsForLineKey(lKey) {
+    const t = LINE_COMPOSER_TARGETS.find((x) => x.key === lKey);
+    return t?.transforms ? [...t.transforms] : [];
+  }
+
+  function setXmlFieldsOnTarget(base, targetSpec, srcPaths, combineMode, delimiter, replaceExisting = false) {
+    if (!targetSpec || !Array.isArray(srcPaths) || srcPaths.length === 0) return;
+    const cleanPaths = [];
+    for (const raw of srcPaths) {
+      const p = String(raw || "").trim();
+      if (p && !cleanPaths.includes(p)) cleanPaths.push(p);
+    }
+    if (cleanPaths.length === 0) return;
 
     if (targetSpec.startsWith("line:")) {
       const lKey = targetSpec.slice(5);
-      const transforms = [];
-      if (["quantity", "net_unit_price", "line_net_amount", "vat_rate"].includes(lKey)) transforms.push("parse_decimal");
-      if (lKey === "unit_code") transforms.push("map_unit");
+      const tMeta = LINE_COMPOSER_TARGETS.find((x) => x.key === lKey);
       base.line_fields = base.line_fields || {};
-      base.line_fields[lKey] = { path: srcPath, transforms };
+      const existing = base.line_fields[lKey] || {};
+      let paths = replaceExisting ? [...cleanPaths] : normalizePathsArray(existing.path);
+      if (!replaceExisting && paths.length === 0 && existing.template) {
+        paths = extractTokensFromTemplate(existing.template);
+      }
+      if (!replaceExisting) {
+        for (const p of cleanPaths) {
+          if (!paths.includes(p)) paths.push(p);
+        }
+      }
+      let nextMode = combineMode || existing.combine_mode || "choice";
+      let nextDelim = delimiter !== undefined && delimiter !== null ? delimiter : (existing.delimiter ?? " ");
+      if (!combineMode && paths.length === 2 && !existing.combine_mode && tMeta?.defaultJoin) {
+        nextMode = "join";
+        nextDelim = lKey === "name" ? " - " : " | ";
+      }
+      const transforms = existing.transforms && existing.transforms.length > 0
+        ? existing.transforms
+        : defaultTransformsForLineKey(lKey);
+      base.line_fields[lKey] = {
+        path: paths.length === 1 ? paths[0] : paths,
+        combine_mode: nextMode,
+        delimiter: nextDelim,
+        transforms: transforms,
+      };
+      if (existing.default !== undefined && existing.default !== null) {
+        base.line_fields[lKey].default = existing.default;
+      }
     } else if (targetSpec.startsWith("doc:")) {
       const dKey = targetSpec.slice(4);
       const meta = state.catalogFields.find((m) => m.field_path === dKey);
-      const transforms = [];
-      if (meta?.input_type === "date") transforms.push("parse_date");
-      if (meta?.input_type === "decimal") transforms.push("parse_decimal");
       base.fields = base.fields || {};
-      base.fields[dKey] = [{ source: "data", path: srcPath, transforms }];
+      const rules = Array.isArray(base.fields[dKey]) ? [...base.fields[dKey]] : [];
+      const dataIdx = rules.findIndex((r) => r.source === "data");
+      const defaultTrans = [];
+      if (meta?.input_type === "date") defaultTrans.push("parse_date");
+      if (meta?.input_type === "decimal") defaultTrans.push("parse_decimal");
+      if (dKey === "payment.iban") defaultTrans.push("normalize_iban");
+
+      if (dataIdx >= 0) {
+        const cur = { ...rules[dataIdx] };
+        const paths = replaceExisting ? [...cleanPaths] : normalizePathsArray(cur.path);
+        if (!replaceExisting) {
+          for (const p of cleanPaths) {
+            if (!paths.includes(p)) paths.push(p);
+          }
+        }
+        cur.path = paths.length === 1 ? paths[0] : paths;
+        cur.combine_mode = combineMode || cur.combine_mode || "choice";
+        cur.delimiter = delimiter !== undefined && delimiter !== null ? delimiter : (cur.delimiter ?? " ");
+        cur.row_mode = cur.row_mode || "first";
+        cur.row_delimiter = cur.row_delimiter ?? ", ";
+        rules[dataIdx] = cur;
+      } else {
+        rules.unshift({
+          source: "data",
+          path: cleanPaths.length === 1 ? cleanPaths[0] : cleanPaths,
+          combine_mode: combineMode || (cleanPaths.length > 1 ? "join" : "choice"),
+          delimiter: delimiter !== undefined && delimiter !== null ? delimiter : " ",
+          row_mode: "first",
+          row_delimiter: ", ",
+          transforms: defaultTrans,
+        });
+      }
+      base.fields[dKey] = rules;
+    }
+  }
+
+  function addXmlFieldToTarget(base, targetSpec, srcPath) {
+    setXmlFieldsOnTarget(base, targetSpec, [srcPath], null, null, false);
+  }
+
+  function computeSamplePreview(paths, combineMode, delimiter, sampleMap, rowMode = "first", rowDelimiter = ", ") {
+    if (!paths || paths.length === 0) return "—";
+    const colSep = (delimiter ?? " ").replace(/\\n/g, " ↵ ").replace(/\\t/g, " → ");
+    const rowSep = (rowDelimiter ?? ", ").replace(/\\n/g, " ↵ ").replace(/\\t/g, " → ");
+
+    if (rowMode === "unique_join" || rowMode === "all_join") {
+      const maxSamples = Math.max(1, ...paths.map((p) => (sampleMap[p] || []).length));
+      const rowTexts = [];
+      for (let i = 0; i < maxSamples; i++) {
+        const vals = [];
+        let hadIndexSample = false;
+        for (const p of paths) {
+          const sv = sampleMap[p] || [];
+          if (i < sv.length) hadIndexSample = true;
+          const raw = sv[i] ?? (paths.length > 1 ? sv[0] : undefined);
+          if (raw !== undefined && String(raw).trim() !== "") {
+            vals.push(String(raw).trim());
+            if (combineMode !== "join") break;
+          }
+        }
+        if (hadIndexSample && vals.length > 0) {
+          const combined = vals.join(colSep);
+          if (rowMode !== "unique_join" || !rowTexts.includes(combined)) {
+            rowTexts.push(combined);
+          }
+        }
+      }
+      if (rowTexts.length > 0) return rowTexts.join(rowSep);
     }
 
-    const updated = await apiJson(`/api/profiles/_draft`, {
-      method: "PUT",
-      body: JSON.stringify({ profile_yaml: JSON.stringify(base) }),
+    const vals = [];
+    for (const p of paths) {
+      const sv = sampleMap[p];
+      if (sv && sv.length > 0 && String(sv[0]).trim() !== "") {
+        vals.push(String(sv[0]).trim());
+        if (combineMode !== "join") break;
+      }
+    }
+    if (vals.length === 0) return "(no sample)";
+    return vals.join(colSep);
+  }
+
+  const DELIMITER_PRESETS = [
+    { label: 'Space (" ")', val: " " },
+    { label: 'Pipe (" | ")', val: " | " },
+    { label: 'Dash (" - ")', val: " - " },
+    { label: 'Comma (", ")', val: ", " },
+    { label: 'Slash (" / ")', val: " / " },
+    { label: 'Dot (".")', val: "." },
+    { label: 'Colon (": ")', val: ": " },
+    { label: 'Newline ("\\n")', val: "\\n" },
+  ];
+
+  function renderSchemaExplorer(info) {
+    const colBox = el("schema-collections-box");
+    const composerBody = el("field-composer-tbody");
+    const tbody = el("schema-fields-tbody");
+    if (!info) return;
+
+    const prof = state.parsedProfile || {};
+    const activeLinesPath = prof.data_source?.lines_path || "";
+    const cols = info.collections || [];
+
+    // 0. Collections selector bar
+    colBox.innerHTML =
+      `<div style="font-size:0.78rem; color:var(--ink-secondary); margin-bottom:6px;">` +
+      `Detected Format: <span class="badge badge-pass">${escapeHtml((info.detected_format || "xml").toUpperCase())}</span>` +
+      `</div>` +
+      cols
+        .map((c) => {
+          const isActive = c.lines_path === activeLinesPath || (cols.length === 1 && (!activeLinesPath || activeLinesPath === "*"));
+          return `
+            <div style="display:flex; align-items:center; justify-content:space-between; background:var(--bg-subtle); border:1px solid ${isActive ? "var(--emerald-border)" : "var(--border-subtle)"}; padding:8px 12px; border-radius:6px; margin-bottom:6px;">
+              <div>
+                <strong>Row Collection:</strong> <code>${escapeHtml(c.lines_path)}</code>
+                <span class="badge badge-pass" style="margin-left:8px;">${c.count} rows</span>
+                ${isActive ? `<span class="badge badge-pass" style="margin-left:6px;">Active lines_path</span>` : ""}
+              </div>
+              <button class="btn btn-sm ${isActive ? "" : "btn-primary"}" type="button" data-action="set-lines-path" data-path="${escapeHtml(c.lines_path)}">
+                ${isActive ? "Active" : "Use as lines_path"}
+              </button>
+            </div>`;
+        })
+        .join("");
+
+    // Collect all discovered fields + sample map
+    const activeCol = cols.find((c) => c.lines_path === activeLinesPath) || cols[0];
+    const lineDiscovered = activeCol ? activeCol.fields || [] : [];
+    const docDiscovered = info.top_level_fields || [];
+    const allFields = [
+      ...docDiscovered.map((f) => ({ scope: "DOC", ...f })),
+      ...lineDiscovered.map((f) => ({ scope: "LINE", ...f })),
+    ];
+
+    const validFieldSet = new Set(allFields.map((f) => f.path));
+    state.selectedXmlColumns = state.selectedXmlColumns.filter((p) => validFieldSet.has(p));
+
+    const sampleMap = {};
+    for (const f of allFields) {
+      sampleMap[f.path] = f.sample_values || [];
+    }
+
+    // Sync default unit dropdown
+    const defUnitSel = el("default-unit-select");
+    if (defUnitSel && prof.default_unit_code) {
+      defUnitSel.value = prof.default_unit_code;
+    }
+
+    // Populate XML source field options
+    const xmlFieldOptionsHtml =
+      `<option value="">+ Add XML column...</option>` +
+      allFields
+        .map((f) => {
+          const s0 = (f.sample_values && f.sample_values[0]) ? ` (${String(f.sample_values[0]).slice(0, 22)})` : "";
+          return `<option value="${escapeHtml(f.path)}">${escapeHtml(f.path)}${escapeHtml(s0)}</option>`;
+        })
+        .join("");
+
+    // Track reverse bindings: xmlPath -> [badge labels]
+    const reverseBindings = {};
+    const recordBinding = (p, label) => {
+      reverseBindings[p] = reverseBindings[p] || [];
+      if (!reverseBindings[p].includes(label)) reverseBindings[p].push(label);
+    };
+
+    // 1. Render Multi-Field Composer rows (Line targets + any XML-bound Document targets)
+    const lineFieldsCfg = prof.line_fields || {};
+    const composerRowsHtml = [];
+
+    for (const t of LINE_COMPOSER_TARGETS) {
+      const targetSpec = `line:${t.key}`;
+      const rule = lineFieldsCfg[t.key] || {};
+      const paths = normalizePathsArray(rule.path);
+      const hasTemplate = !paths.length && Boolean(rule.template);
+      const combineMode = rule.combine_mode || "choice";
+      const delimiter = rule.delimiter ?? " ";
+
+      for (const p of paths) recordBinding(p, `${t.bt} ${t.label}`);
+      if (hasTemplate) {
+        for (const tk of extractTokensFromTemplate(rule.template)) {
+          recordBinding(tk, `${t.bt} (template)`);
+        }
+      }
+
+      composerRowsHtml.push(
+        renderComposerRow({
+          targetSpec,
+          bt: t.bt,
+          label: t.label,
+          paths,
+          hasTemplate,
+          templateStr: rule.template || "",
+          combineMode,
+          delimiter,
+          rowMode: "first",
+          rowDelimiter: ", ",
+          xmlFieldOptionsHtml,
+          samplePreview: hasTemplate ? rule.template : computeSamplePreview(paths, combineMode, delimiter, sampleMap),
+        })
+      );
+    }
+
+    // Also include any Document fields currently bound to source: 'data'
+    const docFieldsCfg = prof.fields || {};
+    for (const [dKey, ruleArr] of Object.entries(docFieldsCfg)) {
+      const rules = Array.isArray(ruleArr) ? ruleArr : [];
+      const dataRule = rules.find((r) => r.source === "data");
+      if (!dataRule) continue;
+      const meta = state.catalogFields.find((m) => m.field_path === dKey);
+      const bt = meta ? meta.bt_id : "DOC";
+      const lbl = meta ? `Doc: ${meta.label}` : `Doc: ${dKey}`;
+      const paths = normalizePathsArray(dataRule.path);
+      const combineMode = dataRule.combine_mode || "choice";
+      const delimiter = dataRule.delimiter ?? " ";
+      const rowMode = dataRule.row_mode || "first";
+      const rowDelimiter = dataRule.row_delimiter ?? ", ";
+      for (const p of paths) recordBinding(p, `${bt} ${meta ? meta.label : dKey}`);
+
+      composerRowsHtml.push(
+        renderComposerRow({
+          targetSpec: `doc:${dKey}`,
+          bt,
+          label: lbl,
+          paths,
+          hasTemplate: false,
+          templateStr: "",
+          combineMode,
+          delimiter,
+          rowMode,
+          rowDelimiter,
+          xmlFieldOptionsHtml,
+          samplePreview: computeSamplePreview(paths, combineMode, delimiter, sampleMap, rowMode, rowDelimiter),
+        })
+      );
+    }
+
+    composerBody.innerHTML = composerRowsHtml.join("");
+
+    // Populate "Also bind XML column to Document Header BT" controls
+    const docTargetSel = el("add-doc-binding-target");
+    const docSourceSel = el("add-doc-binding-source");
+    if (docTargetSel && docSourceSel) {
+      const prevDocTarget = docTargetSel.value;
+      docTargetSel.innerHTML = state.catalogFields
+        .map((cf) => `<option value="doc:${escapeHtml(cf.field_path)}">${escapeHtml(cf.bt_id)} · ${escapeHtml(cf.label)}</option>`)
+        .join("");
+      if (prevDocTarget && [...docTargetSel.options].some((o) => o.value === prevDocTarget)) {
+        docTargetSel.value = prevDocTarget;
+      }
+      docSourceSel.innerHTML = allFields
+        .map((f) => `<option value="${escapeHtml(f.path)}">${escapeHtml(f.path)}</option>`)
+        .join("");
+    }
+
+    // Populate Bulk Multi-Column BT-XXX assignment controls & selected chips
+    const bulkTargetSel = el("bulk-bt-target");
+    if (bulkTargetSel) {
+      const prevBulk = bulkTargetSel.value || "line:description";
+      const lineOpts = LINE_COMPOSER_TARGETS
+        .map((t) => `<option value="line:${escapeHtml(t.key)}">${escapeHtml(t.bt)} · ${escapeHtml(t.label)}</option>`)
+        .join("");
+      const docOpts = state.catalogFields
+        .map((cf) => `<option value="doc:${escapeHtml(cf.field_path)}">${escapeHtml(cf.bt_id)} · ${escapeHtml(cf.label)}</option>`)
+        .join("");
+      bulkTargetSel.innerHTML =
+        `<optgroup label="Line Item BTs (BG-25)">${lineOpts}</optgroup>` +
+        `<optgroup label="Document Header / Parties / Payment BTs">${docOpts}</optgroup>`;
+      if ([...bulkTargetSel.options].some((o) => o.value === prevBulk)) {
+        bulkTargetSel.value = prevBulk;
+      }
+    }
+
+    const selPreview = el("selected-cols-preview");
+    const appendBtn = el("bulk-append-bt-btn");
+    const replaceBtn = el("bulk-replace-bt-btn");
+    if (selPreview) {
+      if (state.selectedXmlColumns.length === 0) {
+        selPreview.innerHTML = `<span style="color:var(--ink-muted); font-size:0.76rem;">Check 1 or more columns below to combine them into a single BT-XXX entry</span>`;
+      } else {
+        selPreview.innerHTML =
+          `<span style="font-size:0.76rem; font-weight:700; margin-right:4px;">Selected (${state.selectedXmlColumns.length}):</span>` +
+          state.selectedXmlColumns
+            .map(
+              (colPath, idx) =>
+                `<span class="field-chip"><span>${idx + 1}. ${escapeHtml(colPath)}</span>` +
+                `<button type="button" class="chip-action-btn" data-action="deselect-col" data-path="${escapeHtml(colPath)}" title="Unselect column">×</button></span>`
+            )
+            .join("");
+      }
+    }
+    if (appendBtn) appendBtn.disabled = state.selectedXmlColumns.length === 0;
+    if (replaceBtn) replaceBtn.disabled = state.selectedXmlColumns.length === 0;
+
+    // 2. Populate Row-Folding dropdowns
+    const foldCondSel = el("fold-cond-field");
+    const foldTextSel = el("fold-text-field");
+    if (foldCondSel && foldTextSel) {
+      const colOpts = lineDiscovered
+        .map((f) => `<option value="${escapeHtml(f.path)}">${escapeHtml(f.path)}</option>`)
+        .join("");
+      foldCondSel.innerHTML = colOpts;
+      foldTextSel.innerHTML = colOpts;
+      const curFold = prof.data_source?.fold_comment_row;
+      if (curFold) {
+        if (curFold.when?.field) foldCondSel.value = curFold.when.field;
+        if (curFold.text_path) {
+          foldTextSel.value = Array.isArray(curFold.text_path) ? (curFold.text_path[0] || "") : curFold.text_path;
+        }
+        if (curFold.attach_to) el("fold-attach-dir").value = curFold.attach_to;
+        if (curFold.target_field) el("fold-target-field").value = curFold.target_field;
+        if (el("fold-mode-select") && curFold.fold_mode) el("fold-mode-select").value = curFold.fold_mode;
+        if (el("fold-delimiter-input")) el("fold-delimiter-input").value = curFold.delimiter ?? "";
+      }
+    }
+
+    // 3. Populate All Discovered Fields table with multi-select checkboxes + quick-add
+    const quickTargets = [
+      ["", "+ Add to BT-XXX..."],
+      ...LINE_COMPOSER_TARGETS.map((t) => [`line:${t.key}`, `Line: ${t.bt} ${t.label}`]),
+      ...state.catalogFields.map((cf) => [`doc:${cf.field_path}`, `Doc: ${cf.bt_id} ${cf.label}`]),
+    ];
+    const quickOptsHtml = quickTargets
+      .map(([val, lbl]) => `<option value="${escapeHtml(val)}">${escapeHtml(lbl)}</option>`)
+      .join("");
+
+    tbody.innerHTML = allFields
+      .map((f) => {
+        const selIdx = state.selectedXmlColumns.indexOf(f.path);
+        const isChecked = selIdx >= 0;
+        const orderBadge = isChecked
+          ? ` <span class="badge badge-pass" style="padding:1px 5px; font-size:0.68rem;">${selIdx + 1}</span>`
+          : "";
+        const boundList = reverseBindings[f.path] || [];
+        const boundHtml = boundList.length
+          ? boundList.map((b) => `<span class="badge badge-pass" style="margin:1px 3px 1px 0;">${escapeHtml(b)}</span>`).join("")
+          : `<span style="color:var(--ink-muted); font-size:0.75rem;">Unbound</span>`;
+        return `
+          <tr>
+            <td>
+              <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
+                <input type="checkbox" data-action="toggle-select-col" data-path="${escapeHtml(f.path)}" ${isChecked ? "checked" : ""} />${orderBadge}
+              </label>
+            </td>
+            <td><span class="badge badge-neutral" style="margin-right:6px;">${escapeHtml(f.scope)}</span><code>${escapeHtml(f.path)}</code></td>
+            <td style="font-family:var(--font-mono); font-size:0.75rem; color:var(--ink-secondary);">${escapeHtml((f.sample_values || []).join(" | "))}</td>
+            <td>${boundHtml}</td>
+            <td>
+              <select data-action="quick-bind-field" data-path="${escapeHtml(f.path)}">
+                ${quickOptsHtml}
+              </select>
+            </td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  function renderComposerRow({
+    targetSpec,
+    bt,
+    label,
+    paths,
+    hasTemplate,
+    templateStr,
+    combineMode,
+    delimiter,
+    rowMode,
+    rowDelimiter,
+    xmlFieldOptionsHtml,
+    samplePreview,
+  }) {
+    let chipsHtml = "";
+    if (hasTemplate) {
+      chipsHtml = `
+        <span class="field-chip" title="Template rule">
+          Template: ${escapeHtml(templateStr)}
+          <button type="button" class="chip-action-btn" data-action="convert-template" data-target="${escapeHtml(targetSpec)}" title="Convert template placeholders into editable chips">⇄</button>
+          <button type="button" class="chip-action-btn" data-action="clear-target" data-target="${escapeHtml(targetSpec)}" title="Clear mapping">×</button>
+        </span>`;
+    } else if (paths.length === 0) {
+      chipsHtml = `<span style="color:var(--ink-muted); font-size:0.75rem; margin-right:4px;">(none)</span>`;
+    } else {
+      chipsHtml = paths
+        .map((p, idx) => {
+          const moveLeft = idx > 0
+            ? `<button type="button" class="chip-action-btn" data-action="move-chip" data-target="${escapeHtml(targetSpec)}" data-index="${idx}" data-dir="-1" title="Move earlier">←</button>`
+            : "";
+          const moveRight = idx < paths.length - 1
+            ? `<button type="button" class="chip-action-btn" data-action="move-chip" data-target="${escapeHtml(targetSpec)}" data-index="${idx}" data-dir="1" title="Move later">→</button>`
+            : "";
+          return `
+            <span class="field-chip">
+              <span>${idx + 1}. ${escapeHtml(p)}</span>
+              ${moveLeft}${moveRight}
+              <button type="button" class="chip-action-btn" data-action="remove-chip" data-target="${escapeHtml(targetSpec)}" data-index="${idx}" title="Remove field">×</button>
+            </span>`;
+        })
+        .join("");
+    }
+
+    const isPreset = DELIMITER_PRESETS.some((d) => d.val === delimiter);
+    const delimControls =
+      combineMode === "join"
+        ? `
+          <select data-action="set-delimiter-preset" data-target="${escapeHtml(targetSpec)}" title="Delimiter preset" style="padding:4px 6px; font-size:0.75rem;">
+            ${DELIMITER_PRESETS.map((d) => `<option value="${escapeHtml(d.val)}" ${d.val === delimiter ? "selected" : ""}>${escapeHtml(d.label)}</option>`).join("")}
+            <option value="__custom__" ${!isPreset ? "selected" : ""}>Custom...</option>
+          </select>
+          <input type="text" class="delimiter-input" data-action="set-delimiter-custom" data-target="${escapeHtml(targetSpec)}" value="${escapeHtml(delimiter)}" title="Custom delimiter string (use \\n for newline)" />`
+        : "";
+
+    const modeHtml =
+      paths.length >= 2
+        ? `
+          <div class="composer-mode-row">
+            <select data-action="set-combine-mode" data-target="${escapeHtml(targetSpec)}" style="padding:4px 6px; font-size:0.75rem;">
+              <option value="choice" ${combineMode === "choice" ? "selected" : ""}>Choice (1st non-empty)</option>
+              <option value="join" ${combineMode === "join" ? "selected" : ""}>Join with delimiter</option>
+            </select>
+            ${delimControls}
+          </div>`
+        : `<span style="color:var(--ink-muted); font-size:0.74rem;">${paths.length === 1 ? "Single column (add 2nd for Join/Choice)" : "—"}</span>`;
+
+    const isDoc = targetSpec.startsWith("doc:");
+    let rowModeHtml = "";
+    if (isDoc && paths.length >= 1) {
+      const rm = rowMode || "first";
+      const rd = rowDelimiter ?? ", ";
+      rowModeHtml = `
+        <div class="composer-mode-row" style="margin-top:5px;">
+          <span style="font-size:0.71rem; color:var(--ink-secondary); font-weight:600;">Across lines:</span>
+          <select data-action="set-row-mode" data-target="${escapeHtml(targetSpec)}" style="padding:3px 6px; font-size:0.73rem;">
+            <option value="first" ${rm === "first" ? "selected" : ""}>1st non-empty line (Choice)</option>
+            <option value="unique_join" ${rm === "unique_join" ? "selected" : ""}>Join unique across lines</option>
+            <option value="all_join" ${rm === "all_join" ? "selected" : ""}>Join all lines</option>
+          </select>
+          ${rm !== "first" ? `<input type="text" class="delimiter-input" data-action="set-row-delimiter" data-target="${escapeHtml(targetSpec)}" value="${escapeHtml(rd)}" title="Delimiter across XML lines (use \\n for newline)" placeholder=", " />` : ""}
+        </div>`;
+    }
+
+    return `
+      <tr>
+        <td>
+          <code>${escapeHtml(bt)}</code>
+          <div style="font-weight:600; font-size:0.79rem;">${escapeHtml(label)}</div>
+        </td>
+        <td>
+          <div class="composer-chips">
+            ${chipsHtml}
+            <select data-action="add-field-to-target" data-target="${escapeHtml(targetSpec)}" style="padding:3px 7px; font-size:0.75rem; max-width:190px;">
+              ${xmlFieldOptionsHtml}
+            </select>
+            ${paths.length > 0 ? `<button type="button" class="btn btn-sm" data-action="clear-target" data-target="${escapeHtml(targetSpec)}" title="Clear all bound fields">Clear</button>` : ""}
+          </div>
+        </td>
+        <td>${modeHtml}${rowModeHtml}</td>
+        <td style="font-family:var(--font-mono); font-size:0.74rem; color:var(--ink-secondary); max-width:190px; overflow:hidden; text-overflow:ellipsis;">
+          ${escapeHtml(samplePreview)}
+        </td>
+      </tr>`;
+  }
+
+  function updateTargetRuleInProfile(base, targetSpec, updater) {
+    if (targetSpec.startsWith("line:")) {
+      const lKey = targetSpec.slice(5);
+      base.line_fields = base.line_fields || {};
+      const cur = base.line_fields[lKey] || { transforms: defaultTransformsForLineKey(lKey) };
+      const next = updater(cur);
+      if (next === null) {
+        delete base.line_fields[lKey];
+      } else {
+        base.line_fields[lKey] = next;
+      }
+    } else if (targetSpec.startsWith("doc:")) {
+      const dKey = targetSpec.slice(4);
+      base.fields = base.fields || {};
+      const rules = Array.isArray(base.fields[dKey]) ? [...base.fields[dKey]] : [];
+      const idx = rules.findIndex((r) => r.source === "data");
+      if (idx >= 0) {
+        const next = updater(rules[idx]);
+        if (next === null) {
+          rules.splice(idx, 1);
+        } else {
+          rules[idx] = next;
+        }
+        if (rules.length === 0) delete base.fields[dKey];
+        else base.fields[dKey] = rules;
+      }
+    }
+  }
+
+  function setupSchemaComposerEvents() {
+    const tabSchema = el("tab-schema");
+    if (!tabSchema) return;
+
+    tabSchema.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("[data-action]");
+      if (!btn || btn.tagName === "SELECT" || btn.tagName === "INPUT") return;
+      const action = btn.dataset.action;
+
+      if (action === "deselect-col") {
+        const colPath = btn.dataset.path;
+        state.selectedXmlColumns = state.selectedXmlColumns.filter((p) => p !== colPath);
+        if (state.session?.data_inspection) renderSchemaExplorer(state.session.data_inspection);
+      } else if (action === "set-lines-path") {
+        const lp = btn.dataset.path;
+        await mutateProfile((base) => {
+          base.data_source = base.data_source || {};
+          if (state.session?.data_inspection?.detected_format) {
+            base.data_source.format = state.session.data_inspection.detected_format;
+          }
+          base.data_source.lines_path = lp;
+        }, `Set active lines_path = ${lp}`);
+      } else if (action === "remove-chip") {
+        const targetSpec = btn.dataset.target;
+        const idx = Number(btn.dataset.index);
+        await mutateProfile((base) => {
+          updateTargetRuleInProfile(base, targetSpec, (cur) => {
+            const paths = normalizePathsArray(cur.path);
+            paths.splice(idx, 1);
+            if (paths.length === 0) return null;
+            cur.path = paths.length === 1 ? paths[0] : paths;
+            return cur;
+          });
+        }, `Removed column from ${targetSpec}`, true);
+      } else if (action === "move-chip") {
+        const targetSpec = btn.dataset.target;
+        const idx = Number(btn.dataset.index);
+        const dir = Number(btn.dataset.dir);
+        await mutateProfile((base) => {
+          updateTargetRuleInProfile(base, targetSpec, (cur) => {
+            const paths = normalizePathsArray(cur.path);
+            const swapIdx = idx + dir;
+            if (swapIdx >= 0 && swapIdx < paths.length) {
+              const tmp = paths[idx];
+              paths[idx] = paths[swapIdx];
+              paths[swapIdx] = tmp;
+            }
+            cur.path = paths.length === 1 ? paths[0] : paths;
+            return cur;
+          });
+        }, null, true);
+      } else if (action === "clear-target") {
+        const targetSpec = btn.dataset.target;
+        await mutateProfile((base) => {
+          updateTargetRuleInProfile(base, targetSpec, () => null);
+        }, `Cleared mapping for ${targetSpec}`, true);
+      } else if (action === "convert-template") {
+        const targetSpec = btn.dataset.target;
+        await mutateProfile((base) => {
+          updateTargetRuleInProfile(base, targetSpec, (cur) => {
+            const tokens = extractTokensFromTemplate(cur.template);
+            delete cur.template;
+            if (tokens.length === 0) return null;
+            cur.path = tokens.length === 1 ? tokens[0] : tokens;
+            cur.combine_mode = tokens.length > 1 ? "join" : "choice";
+            cur.delimiter = " | ";
+            return cur;
+          });
+        }, `Converted template into editable field chips`, true);
+      }
     });
-    el("profile-yaml-textarea").value = updated.yaml;
-    state.parsedProfile = base;
-    showToast(`Mapped ${srcPath} -> ${targetSpec}`);
-    await executeDryRun();
-  };
+
+    tabSchema.addEventListener("change", async (ev) => {
+      const ctrl = ev.target;
+      const action = ctrl.dataset?.action;
+      if (!action) return;
+
+      if (action === "toggle-select-col") {
+        const colPath = ctrl.dataset.path;
+        if (ctrl.checked) {
+          if (!state.selectedXmlColumns.includes(colPath)) {
+            state.selectedXmlColumns.push(colPath);
+          }
+        } else {
+          state.selectedXmlColumns = state.selectedXmlColumns.filter((p) => p !== colPath);
+        }
+        if (state.session?.data_inspection) {
+          renderSchemaExplorer(state.session.data_inspection);
+        }
+      } else if (action === "add-field-to-target") {
+        const srcPath = ctrl.value;
+        const targetSpec = ctrl.dataset.target;
+        ctrl.value = "";
+        if (!srcPath) return;
+        await mutateProfile((base) => {
+          addXmlFieldToTarget(base, targetSpec, srcPath);
+        }, `Added '${srcPath}' to ${targetSpec}`, true);
+      } else if (action === "quick-bind-field") {
+        const targetSpec = ctrl.value;
+        const srcPath = ctrl.dataset.path;
+        ctrl.value = "";
+        if (!targetSpec) return;
+        await mutateProfile((base) => {
+          addXmlFieldToTarget(base, targetSpec, srcPath);
+        }, `Added '${srcPath}' to ${targetSpec}`, true);
+      } else if (action === "set-combine-mode") {
+        const targetSpec = ctrl.dataset.target;
+        const mode = ctrl.value;
+        await mutateProfile((base) => {
+          updateTargetRuleInProfile(base, targetSpec, (cur) => {
+            cur.combine_mode = mode;
+            if (mode === "join" && (cur.delimiter === undefined || cur.delimiter === null)) {
+              cur.delimiter = " | ";
+            }
+            return cur;
+          });
+        }, `Set ${targetSpec} mode to ${mode}`, true);
+      } else if (action === "set-delimiter-preset") {
+        const targetSpec = ctrl.dataset.target;
+        const val = ctrl.value;
+        if (val === "__custom__") return;
+        await mutateProfile((base) => {
+          updateTargetRuleInProfile(base, targetSpec, (cur) => {
+            cur.combine_mode = "join";
+            cur.delimiter = val;
+            return cur;
+          });
+        }, `Updated delimiter for ${targetSpec}`, true);
+      } else if (action === "set-delimiter-custom") {
+        const targetSpec = ctrl.dataset.target;
+        const val = ctrl.value;
+        await mutateProfile((base) => {
+          updateTargetRuleInProfile(base, targetSpec, (cur) => {
+            cur.combine_mode = "join";
+            cur.delimiter = val;
+            return cur;
+          });
+        }, `Updated custom delimiter for ${targetSpec}`, true);
+      } else if (action === "set-row-mode") {
+        const targetSpec = ctrl.dataset.target;
+        const rm = ctrl.value;
+        await mutateProfile((base) => {
+          updateTargetRuleInProfile(base, targetSpec, (cur) => {
+            cur.row_mode = rm;
+            if (rm !== "first" && (cur.row_delimiter === undefined || cur.row_delimiter === null)) {
+              cur.row_delimiter = ", ";
+            }
+            return cur;
+          });
+        }, `Set ${targetSpec} across-lines mode to ${rm}`, true);
+      } else if (action === "set-row-delimiter") {
+        const targetSpec = ctrl.dataset.target;
+        const rd = ctrl.value;
+        await mutateProfile((base) => {
+          updateTargetRuleInProfile(base, targetSpec, (cur) => {
+            cur.row_delimiter = rd;
+            return cur;
+          });
+        }, `Updated across-lines delimiter for ${targetSpec}`, true);
+      }
+    });
+
+    tabSchema.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && ev.target.dataset?.action) {
+        ev.preventDefault();
+        ev.target.blur();
+      }
+    });
+
+    const bulkPresetSel = el("bulk-delimiter-preset");
+    const bulkCustomInput = el("bulk-delimiter-custom");
+    const bulkModeSel = el("bulk-combine-mode");
+    if (bulkPresetSel && bulkCustomInput) {
+      bulkPresetSel.addEventListener("change", () => {
+        if (bulkPresetSel.value !== "__custom__") {
+          bulkCustomInput.value = bulkPresetSel.value;
+        } else {
+          bulkCustomInput.focus();
+        }
+      });
+    }
+    if (bulkModeSel && bulkPresetSel && bulkCustomInput) {
+      bulkModeSel.addEventListener("change", () => {
+        const isJoin = bulkModeSel.value === "join";
+        bulkPresetSel.disabled = !isJoin;
+        bulkCustomInput.disabled = !isJoin;
+      });
+    }
+
+    const bulkClearBtn = el("bulk-clear-sel-btn");
+    if (bulkClearBtn) {
+      bulkClearBtn.addEventListener("click", () => {
+        state.selectedXmlColumns = [];
+        if (state.session?.data_inspection) {
+          renderSchemaExplorer(state.session.data_inspection);
+        }
+      });
+    }
+
+    const runBulkAssign = async (replaceExisting) => {
+      const targetSpec = el("bulk-bt-target")?.value;
+      const mode = el("bulk-combine-mode")?.value || "join";
+      const delim = el("bulk-delimiter-custom")?.value ?? " | ";
+      const colsToAssign = [...state.selectedXmlColumns];
+      if (!targetSpec || colsToAssign.length === 0) return;
+      await mutateProfile(
+        (base) => {
+          setXmlFieldsOnTarget(base, targetSpec, colsToAssign, mode, delim, replaceExisting);
+        },
+        `${replaceExisting ? "Set" : "Added"} ${colsToAssign.length} column(s) -> ${targetSpec} (${mode})`,
+        true
+      );
+    };
+
+    const bulkAppendBtn = el("bulk-append-bt-btn");
+    if (bulkAppendBtn) {
+      bulkAppendBtn.addEventListener("click", () => runBulkAssign(false));
+    }
+    const bulkReplaceBtn = el("bulk-replace-bt-btn");
+    if (bulkReplaceBtn) {
+      bulkReplaceBtn.addEventListener("click", () => runBulkAssign(true));
+    }
+
+    const defUnitSel = el("default-unit-select");
+    if (defUnitSel) {
+      defUnitSel.addEventListener("change", async () => {
+        await mutateProfile((base) => {
+          base.default_unit_code = defUnitSel.value;
+        }, `Set default unit code to ${defUnitSel.value}`, false);
+      });
+    }
+
+    const addDocBtn = el("add-doc-binding-btn");
+    if (addDocBtn) {
+      addDocBtn.addEventListener("click", async () => {
+        const targetSpec = el("add-doc-binding-target").value;
+        const srcPath = el("add-doc-binding-source").value;
+        if (!targetSpec || !srcPath) return;
+        await mutateProfile((base) => {
+          addXmlFieldToTarget(base, targetSpec, srcPath);
+        }, `Bound '${srcPath}' to ${targetSpec}`, true);
+      });
+    }
+
+    const applyFoldBtn = el("apply-fold-rule-btn");
+    if (applyFoldBtn) {
+      applyFoldBtn.addEventListener("click", async () => {
+        const condField = el("fold-cond-field").value;
+        const textField = el("fold-text-field").value;
+        const attachDir = el("fold-attach-dir").value;
+        const targetField = el("fold-target-field").value;
+        const foldMode = el("fold-mode-select")?.value || "join";
+        const foldDelimRaw = el("fold-delimiter-input")?.value ?? "";
+        if (!condField || !textField) return;
+        await mutateProfile((base) => {
+          base.data_source = base.data_source || {};
+          const ruleObj = {
+            when: { field: condField, is_empty: true },
+            text_path: textField,
+            fold_mode: foldMode,
+            attach_to: attachDir,
+            target_field: targetField,
+          };
+          if (foldDelimRaw !== "") {
+            ruleObj.delimiter = foldDelimRaw;
+          }
+          base.data_source.fold_comment_row = ruleObj;
+          const skips = Array.isArray(base.data_source.skip_row_if) ? base.data_source.skip_row_if : [];
+          if (!skips.some((s) => s.field === condField && s.is_empty === true)) {
+            skips.push({ field: condField, is_empty: true });
+          }
+          base.data_source.skip_row_if = skips;
+        }, `Enabled row-folding (${foldMode}): empty '${condField}' -> fold '${textField}' into ${attachDir} item`, true);
+      });
+    }
+
+    const clearFoldBtn = el("clear-fold-rule-btn");
+    if (clearFoldBtn) {
+      clearFoldBtn.addEventListener("click", async () => {
+        await mutateProfile((base) => {
+          if (base.data_source) {
+            delete base.data_source.fold_comment_row;
+          }
+        }, `Disabled text-row folding`, false);
+      });
+    }
+  }
 
   function activateTab(tabId) {
     document.querySelectorAll(".tab-btn").forEach((b) => {
@@ -924,6 +1732,7 @@
 
   document.addEventListener("DOMContentLoaded", async () => {
     setupCanvasInteractions();
+    setupSchemaComposerEvents();
     bindEvents();
     await initCatalog();
   });

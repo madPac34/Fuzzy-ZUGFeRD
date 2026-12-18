@@ -62,3 +62,45 @@ def test_web_studio_catalog_dryrun_and_zone_ocr():
     assert dry2.json()["status"] == "SUCCESS"
     assert dry2.json()["mapping"]["total_lines_count"] == 1500
     assert "<rsm:CrossIndustryInvoice" in dry2.json()["cii_xml_preview"]
+
+
+def test_profile_parse_format_and_multicolumn_bt_catalog():
+    cat = client.get("/api/catalog").json()
+    bt_map = {f["field_path"]: f["bt_id"] for f in cat["fields"]}
+    assert bt_map["header.notes"] == "BT-22"
+    assert bt_map["buyer.contact_email"] == "BT-58"
+
+    prof_dict = {
+        "profile_name": "ui_roundtrip_test",
+        "data_source": {"format": "xml", "lines_path": "/Root/Item"},
+        "fields": {
+            "header.notes": {
+                "source": "data",
+                "path": ["ColA", "ColB"],
+                "combine_mode": "join",
+                "delimiter": " - ",
+                "row_mode": "unique_join",
+                "row_delimiter": " | ",
+            }
+        },
+        "line_fields": {
+            "description": {
+                "path": ["Pos", "Beschreibung", "Hinweis"],
+                "combine_mode": "join",
+                "delimiter": " | ",
+            }
+        },
+    }
+    fmt_resp = client.post("/api/profile/format", json={"profile": prof_dict})
+    assert fmt_resp.status_code == 200
+    yaml_str = fmt_resp.json()["yaml"]
+    assert "unique_join" in yaml_str
+
+    parse_resp = client.post("/api/profile/parse", json={"profile_yaml": yaml_str})
+    assert parse_resp.status_code == 200
+    parsed = parse_resp.json()["parsed"]
+    assert parsed["fields"]["header.notes"][0]["path"] == ["ColA", "ColB"]
+    assert parsed["fields"]["header.notes"][0]["row_mode"] == "unique_join"
+    assert parsed["line_fields"]["description"]["combine_mode"] == "join"
+    assert parsed["line_fields"]["description"]["delimiter"] == " | "
+

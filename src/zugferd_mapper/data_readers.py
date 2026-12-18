@@ -201,8 +201,12 @@ class XmlDataDocument(BaseDataDocument):
 
     def query_scalar(self, path: str) -> str | None:
         val = _eval_xpath(self.root, path, self.namespaces)
+        if val is None and not path.startswith("/"):
+            val = _eval_xpath(self.root, f".//{path}", self.namespaces)
         if val is None and self.root.nsmap.get(None):
             res = _fallback_localname_xpath(self.root, path)
+            if not res and not path.startswith("/"):
+                res = _fallback_localname_xpath(self.root, f"//{path}")
             if isinstance(res, list) and res:
                 first = res[0]
                 if isinstance(first, etree._Element):
@@ -298,10 +302,13 @@ class CsvDataDocument(BaseDataDocument):
         ]
 
     def query_scalar(self, path: str) -> str | None:
-        if not self.rows:
+        if not path or not self.rows:
             return None
-        val = self.rows[0].get(path)
-        return str(val).strip() if val else None
+        for r in self.rows:
+            val = r.get(path)
+            if val is not None and str(val).strip() != "":
+                return str(val).strip()
+        return None
 
     def iter_rows(self, lines_path: str) -> list[RowAccessor]:
         return [DictRowAccessor(r) for r in self.rows]

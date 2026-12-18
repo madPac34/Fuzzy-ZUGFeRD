@@ -73,6 +73,10 @@ class SaveProfileRequest(BaseModel):
     profile_yaml: str
 
 
+class FormatProfileRequest(BaseModel):
+    profile: dict[str, Any]
+
+
 class LoadSampleRequest(BaseModel):
     sample_stem: str
 
@@ -89,6 +93,24 @@ class BatchRunRequest(BaseModel):
 def index() -> HTMLResponse:
     html_path = STATIC_DIR / "index.html"
     return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+
+@app.post("/api/profile/parse")
+def parse_profile_yaml(req: SaveProfileRequest) -> dict[str, Any]:
+    try:
+        parsed = MappingProfile.from_yaml_str(req.profile_yaml)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid profile YAML: {exc}") from exc
+    return {"yaml": parsed.to_yaml_str(), "parsed": parsed.model_dump(mode="json")}
+
+
+@app.post("/api/profile/format")
+def format_profile_dict(req: FormatProfileRequest) -> dict[str, Any]:
+    try:
+        parsed = MappingProfile.from_dict(req.profile)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid profile object: {exc}") from exc
+    return {"yaml": parsed.to_yaml_str(), "parsed": parsed.model_dump(mode="json")}
 
 
 @app.get("/api/catalog")
